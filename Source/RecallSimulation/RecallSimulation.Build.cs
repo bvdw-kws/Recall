@@ -43,6 +43,7 @@ public class RecallSimulation : ModuleRules
 		if (Target.Configuration != UnrealTargetConfiguration.Shipping)
 		{
 			// PublicDefinitions.Add("RECALL_DESYNC_ENABLED");
+			// PublicDefinitions.Add("RECALL_ENTITY_SNAPSHOT_DEBUG_ENABLED");
 		}
 	}
 }
