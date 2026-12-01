@@ -182,6 +182,7 @@ public:
 	virtual void SetPoolContainer(const TWeakObjectPtr<URecallObjectPoolContainer>& InContainer) override final;
 	virtual URecallObjectPoolContainer* GetPoolContainer() const override final;
 	virtual void FlushCommands() override final;
+	virtual bool HasPendingCommands() const override final;
 
 	virtual void ReleaseObject(const FRecallActorHandle& Handle) override final;
 	virtual void ReleaseObjectAtIndex(int32 Index) override final;
@@ -230,7 +231,7 @@ protected:
 	static void CollectMaterialOverrideAssets(const TMaterialOverrideArray& MaterialOverrides, TMap<FName, FSoftObjectPath>& OutAssetsToLoad);
 
 private:
-	FCriticalSection CommandGuard;
+	mutable FCriticalSection CommandGuard;
 	TArray<FRecallObjectPoolCommand> Commands;
 
 	void PushCommand(FRecallObjectPoolCommandFunc NewCommand);

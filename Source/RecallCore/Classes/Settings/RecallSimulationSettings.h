@@ -87,21 +87,28 @@ public:
 	int32 InputBunchLimit = 50;
 
 	/**
+	 * Smooth the movement of the actors using a buffer of frames.
+	 * If disabled, the actors always use the latest transform of the simulation.
+	 */
+	UPROPERTY(EditAnywhere, config, Category=Representation)
+	bool bEnableMovementInterpolation = true;
+
+	/**
 	 * Keep some frames, in this interval, as a buffer to keep a smooth movement.
 	 */
-	UPROPERTY(EditAnywhere, config, Category=Representation, meta=(ClampMin=0, ClampMax=10))
+	UPROPERTY(EditAnywhere, config, Category=Representation, meta=(EditCondition="bEnableMovementInterpolation", ClampMin=0, ClampMax=10))
 	FInt32Interval MovementInterpolationFrameBuffer{ 5, 10 };
 
 	/**
 	 * How fast the movement can speed up to consume the frame buffer.
 	 */
-	UPROPERTY(EditAnywhere, config, Category=Representation, meta=(ClampMin=1.0, ClampMax=10.0))
+	UPROPERTY(EditAnywhere, config, Category=Representation, meta=(EditCondition="bEnableMovementInterpolation", ClampMin=1.0, ClampMax=10.0))
 	float MovementInterpolationMaximumSpeed = 2.0f;
 
 	/**
 	 * Interpolation speed to adjust the speed scale of the movement to consume the frame buffer.
 	 */
-	UPROPERTY(EditAnywhere, config, Category=Representation, meta=(ClampMin=0.1, ClampMax=20.0))
+	UPROPERTY(EditAnywhere, config, Category=Representation, meta=(EditCondition="bEnableMovementInterpolation", ClampMin=0.1, ClampMax=20.0))
 	float MovementInterpolationSpeedScaleInterpSpeed = 10.0f;
 
 	/** Entity streaming configuration */

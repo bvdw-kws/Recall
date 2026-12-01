@@ -22,6 +22,9 @@ public:
 	virtual URecallObjectPoolContainer* GetPoolContainer() const = 0;
 	virtual void FlushCommands() = 0;
 
+	/** Objects requested while there are pending commands may not be created, initialized or enabled yet. */
+	virtual bool HasPendingCommands() const = 0;
+
 	virtual FRecallActorHandle RequestObject(const FInstancedStruct& Desc, const FRecallActorHandle* RestoreHandle = nullptr) = 0;
 	
 	virtual void ReleaseObject(const FRecallActorHandle& Handle) = 0;

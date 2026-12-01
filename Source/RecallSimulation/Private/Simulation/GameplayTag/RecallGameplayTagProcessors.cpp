@@ -8,10 +8,10 @@
 #include "RecallGameplayTagProcessors.h"
 
 #include "MassExecutionContext.h"
-#include "Actor/RecallActorGameplayTagInterface.h"
 #include "Simulation/GameplayTag/RecallGameplayTagFragments.h"
 #include "Simulation/Representation/RecallActorRepresentationFragments.h"
 #include "System/Actor/RecallActorSubsystem.h"
+#include "Utility/GameplayTag/RecallGameplayTagRepresentationUtils.h"
 
 //----------------------------------------------------------------------//
 // URecallGameplayTagRepresentationProcessor
@@ -50,17 +50,11 @@ void URecallGameplayTagRepresentationProcessor::Execute(FMassEntityManager& Enti
 		for (int32 EntityIndex = 0; EntityIndex < Context.GetNumEntities(); EntityIndex++)
 		{
 			const FRecallActorRepresentationFragment& ActorFragment = ActorList[EntityIndex];
-
-			const TWeakObjectPtr<AActor> Actor = ActorSystem.GetActor<AActor>(ActorFragment.ActorHandle);
-			if (!Actor.IsValid() || !Actor->GetClass()->ImplementsInterface(URecallActorGameplayTagInterface::StaticClass()))
-			{
-				continue;
-			}
-
 			const FRecallGameplayTagFragment& GameplayTagFragment = GameplayTagList[EntityIndex];
 
-			IRecallActorGameplayTagInterface::Execute_OnRenderGameplayTags(
-				Actor.Get(), GameplayTagFragment.GameplayTagCountMap.GetGameplayTagCountMap());
+			const TWeakObjectPtr<AActor> Actor = ActorSystem.GetActor<AActor>(ActorFragment.ActorHandle);
+
+			Recall::GameplayTag::Utils::RenderGameplayTags(Actor.Get(), GameplayTagFragment);
 		}
 	});
 }

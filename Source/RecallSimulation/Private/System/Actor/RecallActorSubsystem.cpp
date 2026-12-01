@@ -12,7 +12,6 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "LevelSequenceActor.h"
-#include "Representation/Actor/Factory/RecallActorRepresentationPoolFactory.h"
 #include "Representation/Actor/Pool/RecallObjectPoolTypes.h"
 #include "Representation/Actor/RecallActorRepresentationTypes.h"
 #include "Serialization/ArchiveCrc32.h"
@@ -87,13 +86,7 @@ void URecallActorSubsystem::Deinitialize()
 void URecallActorSubsystem::Reset()
 {
 	// Release our active actors from the pool.
-	for (const auto& ClassNameToActorPool : ClassNameToActorPoolMap)
-	{
-		if (ClassNameToActorPool.Value.IsValid())
-		{
-			ClassNameToActorPool.Value->ReleaseAllObjects();
-		}
-	}
+	ActorPools.ReleaseAllObjects();
 	
 	// Reset our registry.
 	ActorRegistry = FRecallActorRegistry();
@@ -140,13 +133,7 @@ void URecallActorSubsystem::OnPreRender()
 void URecallActorSubsystem::FlushActorPoolCommands()
 {
 	FScopeLock Lock(&DataGuard);
-	for (auto& ClassNameToActorPool : ClassNameToActorPoolMap)
-	{
-		if (ClassNameToActorPool.Value.IsValid())
-		{
-			ClassNameToActorPool.Value->FlushCommands();
-		}
-	}
+	ActorPools.FlushCommands();
 }
 
 void URecallActorSubsystem::CleanupActorsFromPool(TArray<FRecallActorHandle>& OutHandles)
@@ -157,7 +144,7 @@ void URecallActorSubsystem::CleanupActorsFromPool(TArray<FRecallActorHandle>& Ou
 	TSet<FRecallActorHandle> OldActorHandles;
 	ActorRegistry.HandleToInstanceHash.GetKeys(OldActorHandles);
 
-	for (const TPair<FName, TSharedPtr<IRecallObjectPoolInterface>>& ClassNameToActorPool : ClassNameToActorPoolMap)
+	for (const TPair<FName, TSharedPtr<IRecallObjectPoolInterface>>& ClassNameToActorPool : ActorPools.GetPools())
 	{
 		checkf(ClassNameToActorPool.Value.IsValid(), TEXT("Invalid pool"));
 
@@ -230,9 +217,22 @@ TWeakObjectPtr<AActor> URecallActorSubsystem::GetActor_Internal(const FRecallAct
 	{
 		const FScopeLock Lock(&const_cast<URecallActorSubsystem*>(this)->DataGuard);
 
-		if (const TSharedPtr<IRecallObjectPoolInterface>* Pool = ClassNameToActorPoolMap.Find(Handle.ClassName))
+		if (const TSharedPtr<IRecallObjectPoolInterface> Pool = ActorPools.FindPool(Handle.ClassName))
 		{
-			return Pool->Get()->GetObject(Handle);
+			return Pool->GetObject(Handle);
+		}
+	}
+
+	return nullptr;
+}
+
+const FInstancedStruct* URecallActorSubsystem::FindActorDesc(const FRecallActorHandle& Handle) const
+{
+	if (const uint32* Hash = ActorRegistry.HandleToInstanceHash.Find(Handle))
+	{
+		if (const FRecallActorInstanceEntry* InstanceEntry = ActorRegistry.HashToEntryInstance.Find(*Hash))
+		{
+			return &InstanceEntry->InstancedStruct;
 		}
 	}
 
@@ -287,68 +287,35 @@ void URecallActorSubsystem::ReleaseActorFromPool(const FRecallActorHandle& Actor
 {
 	FScopeLock Lock(&DataGuard);
 
-	const TSharedPtr<IRecallObjectPoolInterface>* ActorPool = ClassNameToActorPoolMap.Find(ActorHandle.ClassName);
+	const TSharedPtr<IRecallObjectPoolInterface> ActorPool = ActorPools.FindPool(ActorHandle.ClassName);
 
-	if (ensureMsgf(ActorPool, TEXT("%hs We don't have a Pool for this actor class"), __FUNCTION__))
+	if (ensureMsgf(ActorPool.IsValid(), TEXT("%hs We don't have a Pool for this actor class"), __FUNCTION__))
 	{
-		check(ActorPool->IsValid());
-
-		ActorPool->Get()->ReleaseObject(ActorHandle);
+		ActorPool->ReleaseObject(ActorHandle);
 	}
 }
 
 TSharedPtr<IRecallObjectPoolInterface> URecallActorSubsystem::GetOrCreatePool(const FInstancedStruct& Desc)
 {
-	const FRecallActorRepresentationDesc& ActorRepresentationDesc = Desc.Get<FRecallActorRepresentationDesc>();
-	check(ActorRepresentationDesc.FactoryClass);
-	
-	const URecallActorRepresentationPoolFactory* FactoryCDO = CastChecked<URecallActorRepresentationPoolFactory>(
-		ActorRepresentationDesc.FactoryClass->GetDefaultObject());
-	check(FactoryCDO);
-	
-	const FName ClassName = FactoryCDO->GetActorPoolName(Desc);
-	checkf(!ClassName.IsNone(), TEXT("%hs We don't have a valid ClassName for this factory class: %s"), __FUNCTION__,
-		*FactoryCDO->GetClass()->GetName());
+	const FName ClassName = FRecallActorPoolCollection::GetPoolName(Desc);
 
 	FScopeLock Lock(&DataGuard);
 
-	if (const TSharedPtr<IRecallObjectPoolInterface>* Pool = ClassNameToActorPoolMap.Find(ClassName))
-	{
-		return *Pool;
-	}
-	else
+	return ActorPools.FindOrCreatePool(ClassName, Desc, SerialNumberGenerator,
+		[this](const FName& PoolName) -> URecallObjectPoolContainer*
 	{
 		// Use index-based approach instead of Pop() to avoid container reuse issues
-		checkf(NextFreePoolIndex < PoolQueue.Num(), 
-			TEXT("%hs Ran out of pre-allocated pool containers. Current=%d, Max=%d"), 
+		checkf(NextFreePoolIndex < PoolQueue.Num(),
+			TEXT("%hs Ran out of pre-allocated pool containers. Current=%d, Max=%d"),
 			__FUNCTION__, NextFreePoolIndex, PoolQueue.Num());
-		
+
 		URecallObjectPoolContainer* Container = PoolQueue[NextFreePoolIndex++];
-		
-		// Check container state before initialization
-		checkf(Container, TEXT("%hs PoolQueue[%d] returned nullptr container"), __FUNCTION__, NextFreePoolIndex - 1);
-		
-		// Get soft class path for async loading
-		const FSoftClassPath SoftClassPath = ActorRepresentationDesc.GetSoftClassPath();
-		checkf(!SoftClassPath.IsNull(), TEXT("%hs Must have a valid class"), __FUNCTION__);
-		
-		// Initialize container for async loading
-		Container->InitContainerAsync(ClassName, SoftClassPath, SerialNumberGenerator);
-		
-		// Verify InitContainer actually set the ClassName
-		checkf(!Container->GetClassName().IsNone() && Container->GetClassName() == ClassName, 
-			TEXT("%hs InitContainer set wrong ClassName: Expected='%s', Got='%s'"), 
-			__FUNCTION__, *ClassName.ToString(), *Container->GetClassName().ToString());
 
 		// Keep track of our container using UPROPERTY
-		PoolContainerMap.Add(ClassName, Container);
+		PoolContainerMap.Add(PoolName, Container);
 
-		const TSharedPtr<IRecallObjectPoolInterface> NewPool = FactoryCDO->BuildActorPool();
-		NewPool->SetPoolContainer(Container);
-		ClassNameToActorPoolMap.Add(ClassName, NewPool);
-
-		return NewPool;
-	}
+		return Container;
+	});
 }
 
 TWeakObjectPtr<ASkeletalMeshActor> URecallActorSubsystem::GetSkeletalMeshActor(

@@ -11,6 +11,7 @@
 #include "System/Interface/RecallSimulationReactSystemInterface.h"
 #include "Mass/ExternalSubsystemTraits.h"
 #include "RecallActorRegistryTypes.h"
+#include "Representation/Actor/Pool/RecallActorPoolCollection.h"
 #include "Representation/Actor/RecallActorRepresentationTypes.h"
 
 #include "RecallActorSubsystem.generated.h"
@@ -50,6 +51,12 @@ public:
 	{
 		return Cast<T>(GetActor_Internal(Handle));
 	}
+
+	/**
+	 * Description used to create an actor, or null if the handle is not registered.
+	 * The result is only valid until the next actor is created, released or restored, so it must not be stored.
+	 */
+	const FInstancedStruct* FindActorDesc(const FRecallActorHandle& Handle) const;
 
 	TWeakObjectPtr<class ASkeletalMeshActor> GetSkeletalMeshActor(const FRecallActorHandle& Handle) const;
 	TWeakObjectPtr<class AStaticMeshActor> GetStaticMeshActor(const FRecallActorHandle& Handle) const;
@@ -91,7 +98,7 @@ private:
 	int32 NextFreePoolIndex = 0;
 
 	/** Actor pool per class name. */
-	TMap<FName, TSharedPtr<class IRecallObjectPoolInterface>> ClassNameToActorPoolMap;
+	FRecallActorPoolCollection ActorPools;
 
 	FCriticalSection DataGuard;
 

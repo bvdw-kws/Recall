@@ -360,6 +360,12 @@ void FRecallObjectPool::FlushCommands()
 	Commands.Reset();
 }
 
+bool FRecallObjectPool::HasPendingCommands() const
+{
+	FScopeLock CommandLock(&CommandGuard);
+	return !Commands.IsEmpty();
+}
+
 void FRecallObjectPool::ReleaseObject(const FRecallActorHandle& Handle)
 {
 	check(Handle.ClassName == GetClassName());
