@@ -9,6 +9,7 @@
 #include "System/JPRPhysicsSubsystem.h"
 #include "System/Interface/RecallSimulationReactSystemInterface.h"
 #include "Mass/ExternalSubsystemTraits.h"
+#include "Physics/JPRPhysicsShapeTypes.h"
 #include "Physics/RecallPhysicsHitEvent.h"
 #include "Physics/RecallPhysicsTypes.h"
 #include "System/Physics/RecallPhysicsBodyTracker.h"
@@ -21,6 +22,7 @@ class UJPRPhysicsObjectFactory;
 class FRecallPhysicsSnapshotOps;
 class FRecallPhysicsBodyView;
 class FConstRecallPhysicsBodyView;
+struct FActorsInitializedParams;
 struct FMassEntityHandle;
 
 UCLASS()
