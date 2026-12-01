@@ -12,11 +12,42 @@
 
 RECALLONLINE_API DECLARE_LOG_CATEGORY_EXTERN(LogRecallRollback, Log, All);
 
-class RECALLONLINE_API FRecallRollbackFrame
+/** Why a rollback is triggered. */
+enum class ERecallRollbackReason : uint8
 {
-public:
+	None,		// No rollback needed
+	Desync,		// The frame was simulated with wrong inputs
+	Debug		// Forced by a debug console variable
+};
+
+RECALLONLINE_API const TCHAR* LexToString(ERecallRollbackReason Reason);
+
+/** Everything the rollback rules depend on, for the frame that is about to be simulated. */
+struct FRecallRollbackContext
+{
+	uint32 CurrentFrame = 0;
+
+	// Last frame with the inputs of every player
+	uint32 ConfirmFrame = 0;
+
+	// Debug only, rollback this number of frames every frame when not 0
+	int32 ForceRollbackFrameCount = 0;
+};
+
+/** A frame that can be compared with its latest inputs, and restored. */
+struct FRecallRollbackFrame
+{
+	// Inputs used to simulate this frame
 	FRecallSynchronizationFrameComparator Comparator;
-	bool bValidSnapshot = false;
+
+	// State before this frame is simulated
+	TSharedPtr<FRecallMultiSimSnapshot> Snapshot;
+};
+
+/** Rollback to execute. */
+struct FRecallRollbackRequest
+{
+	ERecallRollbackReason Reason = ERecallRollbackReason::None;
 	TSharedPtr<FRecallMultiSimSnapshot> Snapshot;
 };
 

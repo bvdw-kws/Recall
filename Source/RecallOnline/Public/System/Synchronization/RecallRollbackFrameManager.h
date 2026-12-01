@@ -9,95 +9,48 @@
 #include "CoreMinimal.h"
 #include "RecallRollbackTypes.h"
 
-class URecallMultiSimSubsystem;
-class URecallMultiSimSnapshotSubsystem;
-struct FRecallDebugRollbackManager;
-struct FRecallRollbackConfig;
-
 /**
- * Context structure containing dependencies needed by the frame manager
- */
-struct RECALLONLINE_API FRecallRollbackFrameContext
-{
-	TWeakObjectPtr<URecallMultiSimSubsystem> MultiSimSystem;
-	TWeakObjectPtr<URecallMultiSimSnapshotSubsystem> MultiSimSnapshotSystem;
-	const UWorld* World = nullptr;
-	uint32 ConfirmFrame = 0;
-	uint32 RollbackFrameCount = 0;
-	uint32 ForceRollbackFrameCount = 0;
-	uint32* LastSyncedFrame = nullptr;
-
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-	const FRecallDebugRollbackManager* DebugManager = nullptr;
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-};
-
-/**
- * Manages frame processing and rollback execution for the rollback subsystem.
- * Handles frame buffer management, frame validation, sync/rollback decisions,
- * and rollback execution while keeping the subsystem focused on high-level coordination.
+ * Keeps the last synced frame and the ones after it, and decides when a rollback is needed.
+ * Every frame has a snapshot, so any of them can be restored.
  */
 class RECALLONLINE_API FRecallRollbackFrameManager
 {
 public:
-	FRecallRollbackFrameManager();
-	~FRecallRollbackFrameManager() = default;
+	FRecallRollbackFrameManager() = default;
 
 	// Non-copyable
 	FRecallRollbackFrameManager(const FRecallRollbackFrameManager&) = delete;
 	FRecallRollbackFrameManager& operator=(const FRecallRollbackFrameManager&) = delete;
 
-	/**
-	 * Frame buffer management
-	 */
-	
-	/** Adds a new frame to the buffer */
-	void AddFrame(const TFunction<void(FRecallRollbackFrame&)>& Delegate);
-	
-	/** Gets the current frame buffer size */
-	int32 GetFrameBufferSize() const { return FrameBuffer.Num(); }
-	
-	/** Gets direct access to the frame buffer for legacy operations */
-	FRecallRollbackFrameBuffer& GetFrameBuffer() { return FrameBuffer; }
-	const FRecallRollbackFrameBuffer& GetFrameBuffer() const { return FrameBuffer; }
-	
-	/** Cleans up processed frames from the buffer */
-	void CleanupFrameBuffer(int32 LastSyncedFrameIndex);
+	uint32 GetLastSyncedFrame() const { return LastSyncedFrame; }
 
-	/**
-	 * Frame processing
-	 */
-	
-	/** Processes the frame buffer for a given frame, returns true if rollback was executed */
-	bool ProcessFrameBuffer(const FRecallRollbackFrameContext& Context, uint32 Frame);
-	
-	/** Processes frames in the buffer up to the current frame */
-	int32 ProcessFrameBufferLoop(const FRecallRollbackFrameContext& Context, uint32 CurrentFrame, uint32 ConfirmFrame, bool& bRollbackExecuted);
-	
-	/** Processes a single frame from the buffer */
-	bool ProcessSingleFrame(const FRecallRollbackFrameContext& Context, const FRecallRollbackFrame& SyncData, 
-		uint32 CurrentFrame, uint32 ConfirmFrame, int32 FrameIndex, int32& LastSyncedFrameIndex, bool& bRollbackExecuted);
+	const FRecallRollbackFrameBuffer& GetFrameBuffer() const { return FrameBuffer; }
+	FRecallRollbackFrame* GetLastFrame() { return FrameBuffer.IsEmpty() ? nullptr : &FrameBuffer.Last(); }
+	const FRecallRollbackFrame* FindFrame(uint32 Frame) const;
+	bool IsFull() const { return FrameBuffer.Num() == RECALL_ROLLBACK_FRAME_BUFFER; }
+
+	/** Removes all the frames and restarts from a synced frame. */
+	void Reset(uint32 Frame);
+
+	/** Removes all the frames without changing the last synced frame. */
+	void RemoveFrames();
+
+	/** Removes the frames that will be simulated again. */
+	void RemoveFramesAfter(uint32 Frame);
+
+	/** Adds a new frame, its snapshot memory is reused and should be filled by the caller. */
+	FRecallRollbackFrame& AddFrame(const FRecallSynchronizationFrameComparator& Comparator);
+
+	/** Advances the last synced frame through the confirmed frames, until one of them needs a rollback. */
+	TOptional<FRecallRollbackRequest> ProcessFrames(const FRecallRollbackContext& Context,
+		TFunctionRef<ERecallRollbackReason(const FRecallRollbackFrame&)> GetRollbackReason);
+
+	/** Advances the last synced frame to the newest frame that is not past the target, without comparing it. */
+	void ForceSyncToFrame(uint32 TargetFrame);
 
 private:
-	/** Frame buffer containing sync data for rollback processing */
 	FRecallRollbackFrameBuffer FrameBuffer;
-	
-	/** Constants */
-	static constexpr int32 MaxFrameBufferSizeWarning = 100;
+	uint32 LastSyncedFrame = 0;
 
-	/**
-	 * Frame processing implementation
-	 */
-	
-	/** Processes a frame that is synchronized */
-	bool ProcessFrameSync(const FRecallRollbackFrameContext& Context, uint32 CurrentFrame, uint32 ConfirmFrame,
-		const FRecallRollbackFrame& SyncData, uint32 SyncFrame, int32 FrameIndex, int32& LastSyncedFrameIndex);
-	
-	/** Processes a frame that requires rollback */
-	bool ProcessFrameRollback(const FRecallRollbackFrameContext& Context, uint32 CurrentFrame, uint32 SyncFrame, 
-		int32 FrameIndex, int32& LastSyncedFrameIndex, int32 ForceRollbackFrameCount, int32 NumRollbackFrames);
-	
-	/** Executes rollback to a specific frame */
-	void ExecuteRollback(const FRecallRollbackFrameContext& Context, uint32 CurrentFrame,
-		int32 SyncFrameIndex, int32& LastSyncedFrameIndex);
+	void AdvanceLastSyncedFrame(int32 FrameIndex);
 };

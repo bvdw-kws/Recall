@@ -10,8 +10,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "System/Interface/RecallSimulationReactSystemInterface.h"
 #include "System/Synchronization/RecallSynchronizationInterface.h"
-#include "RecallRollbackTypes.h"
-#include "System/Synchronization/RecallRollbackFrameManager.h"
+#include "System/Synchronization/RecallRollbackController.h"
 #include "Utility/Rollback/RecallDebugRollbackManager.h"
 #include "Utility/Rollback/RecallRollbackConfig.h"
 
@@ -19,13 +18,15 @@
 
 /*
 * Handle rollback and synchronization of our simulation between players.
+* Connects the rollback controller, which decides when to rollback, to the simulation.
 * Only the main world subsystem is used.
 */
 UCLASS()
 class RECALLONLINE_API URecallRollbackSubsystem :
 	public UWorldSubsystem, 
 	public IRecallSimulationReactSystemInterface,
-	public IRecallSynchronizationInterface
+	public IRecallSynchronizationInterface,
+	public IRecallRollbackSimulation
 {
 	GENERATED_BODY()
 
@@ -47,7 +48,7 @@ public:
 	virtual void ResetSyncedFrame(uint32 Frame) override final;
 
 	virtual void SetPauseRollback(bool bPause) override final;
-	virtual bool IsDuringRollback() const override final { return SyncingSimulationUntil != 0; }
+	virtual bool IsDuringRollback() const override final { return Controller.IsReplaying(); }
 
 	virtual void SetConfirmFrame(uint32 InConfirmFrame) override final;
 	virtual uint32 GetConfirmFrame() const override final;
@@ -66,10 +67,6 @@ public:
 	FRollbackEvent OnRollbackEnd;
 
 protected:
-	// Last synced frame for confirm frame
-	UPROPERTY(VisibleAnywhere, Transient)
-	uint32 LastSyncedFrame{ 0 };
-
 	UPROPERTY(VisibleAnywhere, Transient)
 	bool bPauseRollback{ false };
 
@@ -86,48 +83,23 @@ private:
 	UPROPERTY(Transient)
 	TWeakObjectPtr<class URecallSimulationInsightSubsystem> SimInsightSystem;
 
-	UPROPERTY(Transient)
-	uint32 SyncingSimulationUntil = 0;
-
-	// Cache our confirm frame in case it changes during rollback
-	UPROPERTY(Transient)
-	uint32 RollbackConfirmFrame = 0;
-
-	FRecallRollbackFrameManager FrameManager;
+	FRecallRollbackController Controller;
 
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 	FRecallDebugRollbackManager DebugManager;
 #endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 
+	// IRecallRollbackSimulation implementation Begin
+	virtual FRecallSynchronizationFrameComparator CreateFrameComparator(uint32 Frame) const override final;
+	virtual void SaveSnapshot(FRecallMultiSimSnapshot& OutSnapshot) override final;
+	virtual bool ExecuteRollback(const FRecallRollbackRequest& Rollback, uint32 CurrentFrame) override final;
+	virtual bool DebugShouldRollback() override final;
+	// IRecallRollbackSimulation implementation End
+
 	void OnFrameSync(uint32 Frame);
 
-	// Frame Management
-	bool ShouldSaveRollbackSnapshot(uint32 Frame) const;
-	void SaveFrame(uint32 Frame);
-
-	// Sync Processing
-	bool SyncFrame(uint32 Frame);
-	
-	// Frame Manager Context Creation
-	FRecallRollbackFrameContext CreateFrameManagerContext();
-	
-	// Core Utilities
 	bool IsPauseRollback() const;
-	void SetSyncingSimulationUntil_Internal(uint32 Frame);
+	void UpdateNetPause(uint32 Frame);
 
-	// Debug & Configuration
-	void HandleRollbackEnd(uint32 Frame);
-	void HandleDebugRollbackComparison(uint32 Frame);
-
-	// Forces LastSyncedFrame to the newest valid snapshot <= RollbackConfirmFrame + 1.
-	// The replay just recomputed everything up to the confirmed frame using
-	// authoritative inputs, so that state is correct even if it never gets
-	// naturally classified as "synced" (e.g. desyncs recurring every replay).
-	void ForceSyncToConfirmedFrame(uint32 Frame);
-	
-	// Configuration Management
-	void BeginRollbackState(uint32 Frame);
-	void EndRollbackState(uint32 CurrentFrame);
-	void UpdateConfirmFrameState(uint32 Frame);
-
+	void DebugBeforeFrameSync(uint32 Frame);
 };

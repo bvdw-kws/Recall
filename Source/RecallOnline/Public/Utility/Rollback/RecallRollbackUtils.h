@@ -9,155 +9,43 @@
 #include "CoreMinimal.h"
 #include "System/Synchronization/RecallRollbackTypes.h"
 
-class URecallRollbackSubsystem;
-class URecallSynchronizationContainerSubsystem;
-class FRecallRollbackFrame;
-struct FRecallSynchronizationFrameComparator;
-struct FRecallMultiSimSnapshot;
+class UWorld;
 
 namespace Recall::Rollback::Utils
 {
 	/**
-	 * Frame processing decision
+	 * Rollback rules, they only depend on their parameters
 	 */
-	enum class EFrameProcessingAction : uint8
-	{
-		Continue,		// Continue to next frame
-		Break,			// Stop processing frames
-		Process			// Process this frame
-	};
+
+	/** Checks if a frame can be compared: its inputs must be confirmed, except for debug rollbacks */
+	RECALLONLINE_API bool CanSyncFrame(const FRecallRollbackContext& Context, uint32 SyncFrame);
+
+	/** Debug only, checks if a frame is recent enough to always be rolled back */
+	RECALLONLINE_API bool ShouldForceRollback(const FRecallRollbackContext& Context, uint32 SyncFrame);
 
 	/**
-	 * Frame validation utilities
+	 * Gets the frame that will be synced at the end of a replay.
+	 * It is the last one replayed from confirmed inputs only, so the ones after still need to be saved.
 	 */
-	
-	/** Checks if a frame is valid for rollback processing */
-	RECALLONLINE_API bool IsValidFrameForRollback(uint32 Frame, uint32 LastSyncedFrame);
-	
-	/** Determines if a sync frame should be processed based on current and last synced frames */
-	RECALLONLINE_API bool ShouldProcessFrame(uint32 SyncFrame, uint32 CurrentFrame, uint32 LastSyncedFrame);
-	
-	/** Checks if sync can proceed past the confirm frame threshold */
-	RECALLONLINE_API bool CanSyncPastConfirmFrame(uint32 SyncFrame, uint32 ConfirmFrame, int32 ForceRollbackFrameCount);
+	RECALLONLINE_API uint32 GetReplaySyncFrame(const FRecallRollbackContext& Context);
 
-	/** Checks if LastSyncedFrame has fallen dangerously close to the max safe rollback replay distance */
-	RECALLONLINE_API bool ShouldForceRollbackForLag(uint32 SyncFrame, uint32 CurrentFrame, uint32 LastSyncedFrame, uint32 ConfirmFrame, int32 RollbackFrameCount);
-
-	/** Validates frame for processing and returns appropriate action */
-	RECALLONLINE_API EFrameProcessingAction ValidateFrameForProcessing(
-		const FRecallRollbackFrame& SyncData,
-		uint32 CurrentFrame,
-		uint32 LastSyncedFrame,
-		uint32 ConfirmFrame,
-		int32 ForceRollbackFrameCount,
-		int32 RollbackFrameCount,
-		TFunction<FRecallSynchronizationFrameComparator(uint32)> CreateFrameComparator
-	);
+	/** Checks if the simulation should wait for the confirm frame, instead of running too far ahead of it */
+	RECALLONLINE_API bool ShouldNetPause(uint32 CurrentFrame, uint32 ConfirmFrame, uint32 LastSyncedFrame, int32 RollbackFrameCount);
 
 	/**
-	 * Sync state evaluation
+	 * Debug console variables
 	 */
-	
-	/** Evaluates if frame is synchronized with optional debug overrides */
-	RECALLONLINE_API bool EvaluateFrameSync(
-		const FRecallRollbackFrame& SyncData,
-		const FRecallSynchronizationFrameComparator& CurrentFrameComparator
-	);
 
-	/** Determines if LastSyncedFrame can be advanced based on sync state and conditions */
-	RECALLONLINE_API bool CanAdvanceLastSyncedFrame(
-		bool bIsFrameSynced,
-		uint32 SyncFrame,
-		uint32 ConfirmFrame,
-		uint32 CurrentFrame,
-		uint32 LastSyncedFrame,
-		int32 RollbackFrameCount,
-		int32 ForceRollbackFrameCount,
-		int32 NumRollbackFrames
-	);
-
-	/**
-	 * Buffer management utilities
-	 */
-	
-	/** Validates frame buffer integrity and ordering */
-	RECALLONLINE_API void ValidateFrameBuffer(const FRecallRollbackFrameBuffer& FrameBuffer, uint32 CurrentFrame);
-
-	/**
-	 * Debug and logging utilities
-	 */
-	
-	/** Validates last synced frame consistency in debug builds */
-	RECALLONLINE_API void ValidateLastSyncedFrame(
-		const FRecallRollbackFrame& SyncData,
-		const FRecallSynchronizationFrameComparator& LastSyncedFrameComparator
-	);
-
-	/** Debug dumps synced frame information when debug flag is enabled */
+	RECALLONLINE_API bool DebugIsPauseRollback();
+	RECALLONLINE_API bool DebugUseRollbackComparator();
+	RECALLONLINE_API bool DebugUseRandomRollback();
+	RECALLONLINE_API float DebugRandomRollbackTimer();
+	RECALLONLINE_API bool DebugShouldValidateLastSyncedFrame();
 	RECALLONLINE_API void DebugDumpSyncedFrame(const FRecallSynchronizationFrameComparator& Comparator);
-	
-	/** Logs rollback execution details with World context */
-	RECALLONLINE_API void LogRollbackExecution(
-		const UWorld* World,
-		uint32 SyncFrame,
-		uint32 CurrentFrame,
-		const FRecallMultiSimSnapshot& Snapshot,
-		uint32 ConfirmFrame,
-		uint32 LastSyncedFrame,
-		int32 NumStepFrames
-	);
 
-	/** Logs frame buffer cleanup operations */
-	RECALLONLINE_API void LogFrameBufferCleanup(
-		int32 OutOfSyncFrameCount,
-		int32 BufferSize,
-		int32 PopStartIndex,
-		int32 FrameIndex,
-		int32 LastSyncedFrameIndex
-	);
-
-	/** Logs sync frame advancement */
-	RECALLONLINE_API void LogSyncFrameAdvancement(uint32 SyncFrame, int32 LastSyncedFrameIndex);
-
-	/** Logs frame sync processing status */
-	RECALLONLINE_API void LogFrameSyncProcessing(uint32 SyncFrame);
-
-	/** Logs frame rollback processing status */
-	RECALLONLINE_API void LogFrameRollbackProcessing(uint32 SyncFrame);
-
-	/** Logs warning when rollback frame count exceeds limits */
-	RECALLONLINE_API void LogRollbackFrameCountWarning(int32 NumRollbackFrames, int32 RollbackFrameLimit);
-
-	/**
-	 * Rollback execution helpers
-	 */
-	
-	/** Determines if rollback should be executed based on sync state and force settings */
-	RECALLONLINE_API bool ShouldExecuteRollback(
-		bool bIsFrameSynced,
-		int32 ForceRollbackFrameCount,
-		int32 NumRollbackFrames
-	);
-
-	/** Calculates number of rollback frames between current and sync frames */
-	RECALLONLINE_API int32 CalculateRollbackFrames(uint32 CurrentFrame, uint32 SyncFrame);
-
-	/** Debug console variable accessors */
-	RECALLONLINE_API extern bool DebugIsPauseRollback();
-	RECALLONLINE_API extern int32 DebugGetForceRollbackFrames();
-	RECALLONLINE_API extern bool DebugUseRollbackComparator();
-	RECALLONLINE_API extern bool DebugUseRandomRollback();
-	RECALLONLINE_API extern float DebugRandomRollbackTimer();
-
-	/**
-	 * Gets the force rollback frame count with proper bounds checking
-	 */
+	/** Number of frames to rollback every frame, 0 when disabled */
 	RECALLONLINE_API int32 GetForceRollbackFrameCount();
 
-	/**
-	 * Frame comparator creation utilities
-	 */
-	
-	/** Creates frame comparator for synchronization validation */
+	/** Creates the comparator of a frame from its latest known inputs */
 	RECALLONLINE_API FRecallSynchronizationFrameComparator CreateFrameComparator(const UWorld* World, uint32 Frame);
 }

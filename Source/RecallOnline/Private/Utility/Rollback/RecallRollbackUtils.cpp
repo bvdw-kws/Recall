@@ -9,12 +9,9 @@
 
 #include "Engine/World.h"
 #include "System/Input/RecallInputQueueSubsystem.h"
-#include "System/Snapshot/RecallMultiSimSnapshotTypes.h"
-#include "System/Synchronization/RecallRollbackSubsystem.h"
 #include "System/Synchronization/RecallSynchronizationTypes.h"
 #include "Utility/MultiWorld/RecallMultiWorldUtils.h"
 #include "Utility/Player/RecallPlayerUtils.h"
-#include "Utility/Simulation/RecallSimulationUtils.h"
 
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 static int32 DebugForceRollbackFrames = 0;
@@ -76,228 +73,64 @@ static FAutoConsoleVariableRef CVarRecallValidateLastSyncedFrame(
 
 namespace Recall::Rollback::Utils
 {
-	bool IsValidFrameForRollback(uint32 Frame, uint32 LastSyncedFrame)
+	bool CanSyncFrame(const FRecallRollbackContext& Context, uint32 SyncFrame)
 	{
-		return Frame >= LastSyncedFrame;
+		return SyncFrame <= Context.ConfirmFrame || Context.ForceRollbackFrameCount != 0;
 	}
 
-	bool ShouldProcessFrame(uint32 SyncFrame, uint32 CurrentFrame, uint32 LastSyncedFrame)
+	bool ShouldForceRollback(const FRecallRollbackContext& Context, uint32 SyncFrame)
 	{
-		if (SyncFrame >= CurrentFrame)
+		check(Context.CurrentFrame > SyncFrame);
+		return static_cast<int32>(Context.CurrentFrame - SyncFrame) <= Context.ForceRollbackFrameCount;
+	}
+
+	uint32 GetReplaySyncFrame(const FRecallRollbackContext& Context)
+	{
+		uint32 LastReplayFrame = Context.CurrentFrame;
+
+		if (Context.ForceRollbackFrameCount > 0)
 		{
-			UE_LOG(LogRecallRollback, Warning,
-				TEXT("SyncFrame (%d) should be less than CurrentFrame (%d)"), SyncFrame, CurrentFrame);
-			return false;
+			// Keep enough frames for the next debug rollback
+			const uint32 NumFramesToKeep = static_cast<uint32>(Context.ForceRollbackFrameCount);
+			LastReplayFrame -= FMath::Min(LastReplayFrame, NumFramesToKeep);
 		}
 
-		if (SyncFrame < LastSyncedFrame)
-		{
-			UE_LOG(LogRecallRollback, Warning,
-				TEXT("SyncFrame (%d) should not be behind LastSyncedFrame (%d)"), SyncFrame, LastSyncedFrame);
-			return false;
-		}
-
-		return true;
+		return FMath::Min(LastReplayFrame, Context.ConfirmFrame);
 	}
 
-	bool CanSyncPastConfirmFrame(uint32 SyncFrame, uint32 ConfirmFrame, int32 ForceRollbackFrameCount)
+	bool ShouldNetPause(uint32 CurrentFrame, uint32 ConfirmFrame, uint32 LastSyncedFrame, int32 RollbackFrameCount)
 	{
-		return SyncFrame <= ConfirmFrame || ForceRollbackFrameCount != 0;
-	}
-
-	bool ShouldForceRollbackForLag(uint32 SyncFrame, uint32 CurrentFrame, uint32 LastSyncedFrame, uint32 ConfirmFrame, int32 RollbackFrameCount)
-	{
-		if (RollbackFrameCount <= 0 || CurrentFrame < LastSyncedFrame)
+		if (RollbackFrameCount <= 0 || CurrentFrame <= ConfirmFrame)
 		{
 			return false;
 		}
 
-		const int32 SyncLag = static_cast<int32>(CurrentFrame - LastSyncedFrame);
-		if ( SyncLag >= RollbackFrameCount)
-		{
-			checkf(SyncFrame <= ConfirmFrame, TEXT("SyncFrame (%d) should not exceed ConfirmFrame (%d)"), SyncFrame, ConfirmFrame);
-			return true;
-		}
-		
-		return false;
-	}
+		const int32 ConfirmFrameDelta = static_cast<int32>(CurrentFrame - ConfirmFrame) + 1;
 
-	EFrameProcessingAction ValidateFrameForProcessing(
-		const FRecallRollbackFrame& SyncData,
-		uint32 CurrentFrame,
-		uint32 LastSyncedFrame,
-		uint32 ConfirmFrame,
-		int32 ForceRollbackFrameCount,
-		int32 RollbackFrameCount,
-		TFunction<FRecallSynchronizationFrameComparator(uint32)> CreateFrameComparator)
-	{
-		const uint32 SyncFrame = SyncData.Comparator.Frame;
-
-		// Validate frame ordering and range
-		if (!ShouldProcessFrame(SyncFrame, CurrentFrame, LastSyncedFrame))
-		{
-			return (SyncFrame >= CurrentFrame) ? EFrameProcessingAction::Break : EFrameProcessingAction::Continue;
-		}
-
-		// Skip frames already processed
-		if (SyncFrame == LastSyncedFrame)
-		{
-			const FRecallSynchronizationFrameComparator LastSyncedFrameComparator = CreateFrameComparator(SyncFrame);
-			ValidateLastSyncedFrame(SyncData, LastSyncedFrameComparator);
-			return EFrameProcessingAction::Continue;
-		}
-
-		// Skip unconfirmed frames
-		if (!CanSyncPastConfirmFrame(SyncFrame, ConfirmFrame, ForceRollbackFrameCount))
-		{
-			return EFrameProcessingAction::Break;
-		}
-
-		return EFrameProcessingAction::Process;
-	}
-
-	bool EvaluateFrameSync(
-		const FRecallRollbackFrame& SyncData,
-		const FRecallSynchronizationFrameComparator& CurrentFrameComparator)
-	{
-		bool bIsFrameSynced = (SyncData.Comparator == CurrentFrameComparator);
-
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		// Debug logging to verify desync detection is working
-		UE_LOG(LogRecallRollback, VeryVerbose, TEXT("%hs: Frame %d - IsFrameSynced: %s"), 
-			__FUNCTION__, SyncData.Comparator.Frame, bIsFrameSynced ? TEXT("True") : TEXT("False"));
-		
-		if (!bIsFrameSynced)
-		{
-			UE_LOG(LogRecallRollback, Log, TEXT("%hs: DESYNC DETECTED at frame %d! Saved: %s, Current: %s"),
-				__FUNCTION__, SyncData.Comparator.Frame, 
-				*SyncData.Comparator.ToString(), *CurrentFrameComparator.ToString());
-		}
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-
-		// Note: Advanced debug overrides like random rollback simulation 
-		// are handled at the subsystem level due to timer state management
-		// This function focuses on frame comparison logic
-
-		return bIsFrameSynced;
-	}
-
-	bool CanAdvanceLastSyncedFrame(
-		bool bIsFrameSynced,
-		uint32 SyncFrame,
-		uint32 ConfirmFrame,
-		uint32 CurrentFrame,
-		uint32 LastSyncedFrame,
-		int32 RollbackFrameCount,
-		int32 ForceRollbackFrameCount,
-		int32 NumRollbackFrames)
-	{
-		// Only synced frames should advance - desynced frames should trigger rollback
-		bool bCanAdvanceSync = bIsFrameSynced;
-		// No special case for confirmed frames - if frame is desynced, it should rollback
-
-		// Proactively force a rollback/resync cycle once a rollback triggered right now would
-		// already exceed the replay budget, so a real desync never has to replay more than that.
-		if (bCanAdvanceSync && ForceRollbackFrameCount == 0 &&
-			ShouldForceRollbackForLag(SyncFrame, CurrentFrame, LastSyncedFrame, ConfirmFrame, RollbackFrameCount))
-		{
-			bCanAdvanceSync = false;
-
-			UE_LOG(LogRecallRollback, Log,
-				TEXT("%hs: Forcing rollback due to sync lag - SyncFrame=%d, ConfirmFrame=%d, CurrentFrame=%d, LastSyncedFrame=%d, RollbackFrameCount=%d"),
-				__FUNCTION__, SyncFrame, ConfirmFrame, CurrentFrame, LastSyncedFrame, RollbackFrameCount);
-		}
-
-		const bool bResult = bCanAdvanceSync && (ForceRollbackFrameCount == 0 || NumRollbackFrames > ForceRollbackFrameCount);
-
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		UE_LOG(LogRecallRollback, VeryVerbose, TEXT("%hs: Frame %d - bIsFrameSynced=%s, SyncFrame=%d, ConfirmFrame=%d, bCanAdvanceSync=%s, Result=%s"),
-			__FUNCTION__, SyncFrame, bIsFrameSynced ? TEXT("True") : TEXT("False"), SyncFrame, ConfirmFrame,
-			bCanAdvanceSync ? TEXT("True") : TEXT("False"), bResult ? TEXT("True") : TEXT("False"));
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-
-		return bResult;
-	}
-
-	void ValidateFrameBuffer(const FRecallRollbackFrameBuffer& FrameBuffer, uint32 CurrentFrame)
-	{
-		constexpr int32 MaxFrameBufferSizeWarning = 100;
-		checkf(FrameBuffer.Num() < MaxFrameBufferSizeWarning,
-			TEXT("%hs Running out of sync, buffer size: %d"), __FUNCTION__, FrameBuffer.Num());
-		
-		// Additional validations could be added here
-		for (int32 Index = 1; Index < FrameBuffer.Num(); Index++)
-		{
-			const uint32 PrevFrame = FrameBuffer[Index - 1].Comparator.Frame;
-			const uint32 CurrFrame = FrameBuffer[Index].Comparator.Frame;
-			checkf(PrevFrame < CurrFrame,
-				TEXT("%hs Frame buffer should be ordered: %d >= %d"), __FUNCTION__, PrevFrame, CurrFrame);
-		}
-	}
-
-	void LogRollbackExecution(
-		const UWorld* World,
-		uint32 SyncFrame,
-		uint32 CurrentFrame,
-		const FRecallMultiSimSnapshot& Snapshot,
-		uint32 ConfirmFrame,
-		uint32 LastSyncedFrame,
-		int32 NumStepFrames)
-	{
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		const int32 MaxStepCount = Recall::Simulation::Utils::GetMaxStepCount(World);
-		ensureAlwaysMsgf(NumStepFrames <= MaxStepCount,
-			TEXT("Rollback %d frames exceeds max step count %d"), NumStepFrames, MaxStepCount);
-		const FString LocalPlayerId = Recall::Player::Utils::GetLocalPlayerId(World);
-		UE_LOG(LogRecallRollback, Log,
-			TEXT("Rollback [%s] Frame %d is out of sync, replay %d frames from frame %d until frame %d (ConfirmFrame: %d, LastSyncedFrame: %d)"),
-			*LocalPlayerId, SyncFrame, NumStepFrames + 1, Snapshot.Frame, CurrentFrame, ConfirmFrame, LastSyncedFrame);
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-	}
-
-	void LogFrameBufferCleanup(
-		int32 OutOfSyncFrameCount,
-		int32 BufferSize,
-		int32 PopStartIndex,
-		int32 FrameIndex,
-		int32 LastSyncedFrameIndex)
-	{
-		UE_LOG(LogRecallRollback, Log,
-			TEXT("Pop %d frames (Size: %d, PopStartIndex: %d, FrameIndex: %d, LastSyncedFrameIndex: %d)"),
-			OutOfSyncFrameCount, BufferSize, PopStartIndex, FrameIndex, LastSyncedFrameIndex);
-	}
-
-	void LogSyncFrameAdvancement(uint32 SyncFrame, int32 LastSyncedFrameIndex)
-	{
-		UE_LOG(LogRecallRollback, VeryVerbose, TEXT("Frame %d is synced (Index: %d)"), SyncFrame, LastSyncedFrameIndex);
-	}
-
-	void LogFrameSyncProcessing(uint32 SyncFrame)
-	{
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		UE_LOG(LogRecallRollback, Verbose, TEXT("%hs: Frame %d - Processing as SYNCED"), __FUNCTION__, SyncFrame);
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-	}
-
-	void LogFrameRollbackProcessing(uint32 SyncFrame)
-	{
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		UE_LOG(LogRecallRollback, Verbose, TEXT("%hs: Frame %d - Processing as ROLLBACK"), __FUNCTION__, SyncFrame);
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-	}
-
-	bool ShouldExecuteRollback(
-		bool bIsFrameSynced,
-		int32 ForceRollbackFrameCount,
-		int32 NumRollbackFrames)
-	{
-		return !bIsFrameSynced || (ForceRollbackFrameCount != 0 && NumRollbackFrames == ForceRollbackFrameCount);
-	}
-
-	int32 CalculateRollbackFrames(uint32 CurrentFrame, uint32 SyncFrame)
-	{
-		check(CurrentFrame > SyncFrame);
-		return static_cast<int32>(CurrentFrame - SyncFrame);
+		// IMPORTANT: this must stay gated on ConfirmFrame, not on LastSyncedFrame directly, even
+		// though CurrentFrame - LastSyncedFrame is the quantity that actually determines rollback
+		// safety. LastSyncedFrame is only ever advanced from inside
+		// the tick/step pipeline (URecallRollbackSubsystem::OnFrameSync ->
+		// FRecallRollbackController::OnFrameSync), which itself only runs while NetPause is false (see
+		// URecallMultiSimSubsystem::Tick gating StepCount on !IsNetPause). If we paused based on
+		// CurrentFrame - LastSyncedFrame, both terms would freeze the instant NetPause engages and
+		// the check would return the exact same "stay paused" result forever - a permanent deadlock,
+		// since nothing would ever be able to advance LastSyncedFrame again to clear it.
+		// ConfirmFrame, by contrast, is updated externally by incoming network confirmations
+		// (URecallRollbackSubsystem::SetConfirmFrame) independent of the tick loop, so CurrentFrame - ConfirmFrame
+		// keeps shrinking while paused and NetPause can clear once the network catches up; the next
+		// real step then lets FRecallRollbackFrameManager::ProcessFrames flush LastSyncedFrame forward across the whole
+		// confirmed backlog in one shot.
+		//
+		// Since LastSyncedFrame can lag ConfirmFrame by a few frames even in the steady state (frame
+		// buffer promotion happens one step at a time), pause a bit earlier when that observed gap is
+		// non-trivial - capped, so this margin can never fully substitute for ConfirmFrame's progress
+		// and reintroduce the deadlock via cancellation.
+		constexpr int32 MaxSyncLagMargin = 2;
+		const int32 ObservedSyncLag = LastSyncedFrame < ConfirmFrame
+			? FMath::Min(MaxSyncLagMargin, static_cast<int32>(ConfirmFrame - LastSyncedFrame))
+			: 0;
+		return ConfirmFrameDelta > RollbackFrameCount - ObservedSyncLag;
 	}
 
 	bool DebugIsPauseRollback()
@@ -306,15 +139,6 @@ namespace Recall::Rollback::Utils
 		return bDebugPauseRollback;
 #else // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 		return false;
-#endif
-	}
-
-	int32 DebugGetForceRollbackFrames()
-	{
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		return DebugForceRollbackFrames;
-#else // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		return 0;
 #endif
 	}
 
@@ -339,35 +163,19 @@ namespace Recall::Rollback::Utils
 	float DebugRandomRollbackTimer()
 	{
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		return FMath::Min(DebugRandomRollbackTimerMin, DebugRandomRollbackTimerMax);
+		return FMath::FRandRange(DebugRandomRollbackTimerMin, DebugRandomRollbackTimerMax);
 #else // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 		return 0.0f;
 #endif
 	}
 
-	void LogRollbackFrameCountWarning(int32 NumRollbackFrames, int32 RollbackFrameLimit)
+	bool DebugShouldValidateLastSyncedFrame()
 	{
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		const int32 MaxFrameCount = RollbackFrameLimit + 1;
-		if (NumRollbackFrames > MaxFrameCount)
-		{
-			UE_LOG(LogRecallRollback, Warning,
-				TEXT("Rollback %d frames but limit is %d frames (RollbackFrameLimit: %d)"), NumRollbackFrames, MaxFrameCount, RollbackFrameLimit);
-		}
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-	}
-
-	void ValidateLastSyncedFrame(
-		const FRecallRollbackFrame& SyncData,
-		const FRecallSynchronizationFrameComparator& LastSyncedFrameComparator)
-	{
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		if (bDebugValidateLastSyncedFrame)
-		{
-			ensureAlwaysMsgf(SyncData.Comparator == LastSyncedFrameComparator,
-				TEXT("Synced frames should stay synced"));
-		}
-#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+		return bDebugValidateLastSyncedFrame;
+#else // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+		return false;
+#endif
 	}
 
 	void DebugDumpSyncedFrame(const FRecallSynchronizationFrameComparator& Comparator)
@@ -383,8 +191,7 @@ namespace Recall::Rollback::Utils
 	int32 GetForceRollbackFrameCount()
 	{
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
-		const int32 ForceRollbackFrames = DebugGetForceRollbackFrames();
-		return FMath::Max(0, ForceRollbackFrames);
+		return FMath::Max(0, DebugForceRollbackFrames);
 #else // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 		return 0;
 #endif

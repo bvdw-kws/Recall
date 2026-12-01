@@ -8,3 +8,14 @@
 #include "System/Synchronization/RecallRollbackTypes.h"
 
 DEFINE_LOG_CATEGORY(LogRecallRollback);
+
+const TCHAR* LexToString(ERecallRollbackReason Reason)
+{
+	switch (Reason)
+	{
+	case ERecallRollbackReason::None:	return TEXT("None");
+	case ERecallRollbackReason::Desync:	return TEXT("Desync");
+	case ERecallRollbackReason::Debug:	return TEXT("Debug");
+	default: checkNoEntry();			return TEXT("Invalid");
+	}
+}
