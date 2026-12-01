@@ -7,6 +7,8 @@
 
 #include "System/Representation/RecallRepresentationEventSubsystem.h"
 
+#include "Engine/World.h"
+#include "Subsystems/SubsystemCollection.h"
 #include "System/Observer/RecallObserverSubjectSubsystem.h"
 #include "System/Simulation/RecallMultiSimSubsystem.h"
 #include "System/Synchronization/RecallSynchronizationTypes.h"
@@ -65,9 +67,10 @@ void URecallRepresentationEventSubsystem::Restore(const FRecallSnapshotContext& 
 	}
 	else
 	{
-		while (EventQueue.Num() && EventQueue[0].Frame >= Context.Frame)
+		// Events are ordered by frame: discard the newest ones, they will be pushed again when their frame is replayed.
+		while (EventQueue.Num() && EventQueue.Last().Frame >= Context.Frame)
 		{
-			EventQueue.PopFrontNoCheck();
+			EventQueue.PopNoCheck();
 		}
 	}
 }
@@ -95,9 +98,9 @@ void URecallRepresentationEventSubsystem::OnTickStart(float DeltaTime)
 	const uint32 ConfirmFrame = GetConfirmFrame(this);
 	
 	FScopeLock Lock(&DataGuard);
-	while (EventQueue.Num() && ConfirmFrame >= EventQueue[0].Frame)
+	while (EventQueue.Num() && ConfirmFrame > EventQueue.First().Frame)
 	{
-		const FRecallRepresentationEvent& Event = EventQueue[0];
+		const FRecallRepresentationEvent& Event = EventQueue.First();
 		Event.Callback();
 		EventQueue.PopFrontNoCheck();
 	}
