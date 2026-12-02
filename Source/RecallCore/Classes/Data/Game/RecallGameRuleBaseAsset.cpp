@@ -7,7 +7,14 @@
 
 #include "RecallGameRuleBaseAsset.h"
 
+#include "UObject/Package.h"
+
 const FPrimaryAssetType URecallGameRuleBaseAsset::AssetType("MSGameRuleData");
+
+URecallGameRuleBaseAsset::URecallGameRuleBaseAsset(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
 
 FPrimaryAssetId URecallGameRuleBaseAsset::GetPrimaryAssetId() const
 {

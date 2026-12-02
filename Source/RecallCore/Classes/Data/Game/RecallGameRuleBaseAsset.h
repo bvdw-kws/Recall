@@ -18,7 +18,7 @@ struct FInstancedStruct;
 UCLASS(abstract, Blueprintable)
 class RECALLCORE_API URecallGameRuleBaseAsset : public UPrimaryDataAsset
 {
-	GENERATED_BODY()
+	GENERATED_UCLASS_BODY()
 
 public:
 	virtual FName GetPlayerStart(const UObject* WorldContextObject, const FString& PlayerID, const FInstancedStruct& CustomParameters) const { return NAME_None; }
