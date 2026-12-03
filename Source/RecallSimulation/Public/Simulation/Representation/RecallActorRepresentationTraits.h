@@ -37,6 +37,13 @@ protected:
 	 */
 	UPROPERTY(EditAnywhere)
 	bool bUseActorScale = true;
+
+	/**
+	 * Keep the actor representation spawned even when the entity is outside the player cameras.
+	 * Use it for entities whose actor plays audio or cues that must not depend on the camera.
+	 */
+	UPROPERTY(EditAnywhere)
+	bool bNeverCulled = false;
 };
 
 UCLASS(meta=(DisplayName="RE Skeletal Mesh"))

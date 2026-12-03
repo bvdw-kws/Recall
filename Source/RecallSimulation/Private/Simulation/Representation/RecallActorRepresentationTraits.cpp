@@ -29,6 +29,11 @@ void URecallActorRepresentationTraitBase::BuildTemplate(FMassEntityTemplateBuild
 	// The actor of these entities is spawned / released by URecallRenderedTagProcessor.
 	BuildContext.AddTag<FRecallCullableActorRepresentationTag>();
 
+	if (bNeverCulled)
+	{
+		BuildContext.AddTag<FRecallNeverCulledTag>();
+	}
+
 	if (bUseActorScale)
 	{
 		BuildContext.GetMutableObjectFragmentInitializers().Add([this, &World](
