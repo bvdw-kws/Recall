@@ -38,20 +38,20 @@ public:
 		CheckSimulationProcessingPhase();
 		
 		FRecallPhysicsBodyHandle Handle;
-		CreateShape_Internal(Entity, FInstancedStruct::Make<T>(Shape), Shape.FactoryClass, Params, Handle);
+		CreateShape_Internal(Entity, FInstancedStruct::Make<T>(Shape), Params, Handle);
 		return Handle;
 	}
 
 	template<typename T=FJPRPhysicsShape>
 	void CreateStaticShape(const T& Shape, const FVector& Location, const FQuat& Rotation, float Friction)
 	{
-		CreateStaticShape_Internal(FInstancedStruct::Make<T>(Shape), Location, Rotation, Shape.FactoryClass, Friction);
+		CreateStaticShape_Internal(FInstancedStruct::Make<T>(Shape), Location, Rotation, Friction);
 	}
 
 	template<typename T=FJPRPhysicsShape>
 	FRecallPhysicsBodyHandle CreateMutableStaticShape(const T& Shape, const FVector& Location, const FQuat& Rotation, float Friction)
 	{
-		return CreateMutableStaticShape_Internal(FInstancedStruct::Make<T>(Shape), Location, Rotation, Shape.FactoryClass, Friction);
+		return CreateMutableStaticShape_Internal(FInstancedStruct::Make<T>(Shape), Location, Rotation, Friction);
 	}
 
 	void CreateFixedConstrain(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
@@ -59,6 +59,8 @@ public:
 
 	/** Releases the body and invalidates the handle of the caller. */
 	void ReleaseBody(FRecallPhysicsBodyHandle& Handle);
+	/** Releases many bodies at once (much cheaper than ReleaseBody per body) and invalidates the handles. */
+	void ReleaseBodies(TArrayView<FRecallPhysicsBodyHandle> Handles);
 	FRecallPhysicsBodyView GetMutableBody(const FRecallPhysicsBodyHandle& Handle);
 	FConstRecallPhysicsBodyView GetBody(const FRecallPhysicsBodyHandle& Handle) const;
 
@@ -71,6 +73,12 @@ public:
 
 	void GenerateHitEvents(const TSet<FRecallPhysicsBodyHandle>& GeneratesHitEventsBodyHandles);
 	TArray<FRecallPhysicsHitEvent> GetHitEvents(const FRecallPhysicsBodyHandle& Handle) const;
+	/**
+	 * The hit events of the body, or nullptr if it has none. No copy and no lock: hit events are only written by
+	 * GenerateHitEvents (EndPhysics) and ResetHitEvents (FrameEnd), so this is safe from parallel processors running
+	 * between those two. The pointer is invalidated by ResetHitEvents.
+	 */
+	const TArray<FRecallPhysicsHitEvent>* FindHitEvents(const FRecallPhysicsBodyHandle& Handle) const;
 	bool HasHitEvent(const FRecallPhysicsBodyHandle& Handle) const;
 	void ResetHitEvents();
 
@@ -115,26 +123,22 @@ protected:
 	virtual bool ShouldRestorePhysicsBody(const uint32 BodyID) const override;
 	// UJPRPhysicsSubsystem implementation End
 
-	void CreateStaticShape_Internal(const FInstancedStruct& Shape, const FVector& Location, const FQuat& Rotation,
-		const TSubclassOf<UJPRPhysicsObjectFactory>& FactoryClass, float Friction);
+	void CreateStaticShape_Internal(const FInstancedStruct& Shape, const FVector& Location, const FQuat& Rotation, float Friction);
 
 	FRecallPhysicsBodyHandle CreateMutableStaticShape_Internal(const FInstancedStruct& Shape, const FVector& Location,
-		const FQuat& Rotation, const TSubclassOf<UJPRPhysicsObjectFactory>& FactoryClass, float Friction);
+		const FQuat& Rotation, float Friction);
 
 	void CreateShape_Internal(const FMassEntityHandle& Entity, const FInstancedStruct& Shape,
-		const TSubclassOf<UJPRPhysicsObjectFactory>& FactoryClass, const FJPRPhysicsBodyParameters& Params,
-		FRecallPhysicsBodyHandle& Handle);
+		const FJPRPhysicsBodyParameters& Params, FRecallPhysicsBodyHandle& Handle);
 	void CheckSimulationProcessingPhase() const;
 	
 protected:
 	// Production IRecallPhysicsBodyOps: needs the protected creation and Jolt entry points.
 	friend class FRecallPhysicsSnapshotOps;
 
-	// Owns the handle -> body bookkeeping (body refs, constraints, serial number generator) and the snapshot diff logic.
+	// Owns the bodies and all the logic on them (creation, release, constraints, overrides, snapshots). This subsystem
+	// only adds locking and phase checks, and provides the Jolt backend (FRecallPhysicsSnapshotOps).
 	FRecallPhysicsBodyTracker Tracker;
-
-	void AddConstrainRef_Internal(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
-	void RemoveConstrainRef_Internal(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
 
 	TMap<FRecallPhysicsBodyHandle, TArray<FRecallPhysicsHitEvent>> HitEvents;
 

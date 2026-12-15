@@ -7,7 +7,10 @@
 #include "System/Physics/RecallPhysicsBodyTracker.h"
 
 #include "Async/ParallelFor.h"
+#include "Physics/JPRPhysicsLayerDataAsset.h"
 #include "System/Physics/RecallPhysicsSnapshot.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogRecallPhysicsBodyTracker, Log, All);
 
 FRecallPhysicsBodyHandle FRecallPhysicsBodyTracker::AllocateHandle()
 {
@@ -36,6 +39,40 @@ void FRecallPhysicsBodyTracker::RegisterBody(const FRecallPhysicsBodyHandle& Han
 	BodyHandleMap.Add(Handle.SerialNumber, Handle);
 }
 
+FRecallPhysicsBodyHandle FRecallPhysicsBodyTracker::CreateBody(IRecallPhysicsBodyOps& Ops, const FMassEntityHandle& Entity,
+	const FInstancedStruct& Shape, const FJPRPhysicsBodyParameters& Params, const bool bRestoreBody, FRecallPhysicsBodyHandle Handle)
+{
+	if (!Handle.IsValid())
+	{
+		Handle = AllocateHandle();
+		if (!Handle.IsValid())
+		{
+			return Handle;
+		}
+	}
+
+	// Registered whatever the outcome, so a body Jolt refused still frees its handle on release.
+	TSharedPtr<FJPRPhysicsBody> Body = Ops.CreateBody(Handle.SerialNumber, Shape, Params);
+	RegisterBody(Handle, FRecallPhysicsBodyRef{ Entity, MoveTemp(Body), Shape, Params, bRestoreBody });
+	return Handle;
+}
+
+void FRecallPhysicsBodyTracker::RemoveAttachedConstraints(IRecallPhysicsBodyOps& Ops, const TFunctionRef<bool(const FRecallPhysicsBodyHandle&)> IsReleased)
+{
+	// Constraints must go before the bodies: Jolt's constraints point at the bodies they connect.
+	TArray<FRecallPhysicsConstrainHandle> AttachedConstrains;
+	for (const FRecallPhysicsConstrainHandle& ConstrainRef : ConstrainRefs)
+	{
+		if (IsReleased(ConstrainRef.Body1) || IsReleased(ConstrainRef.Body2))
+		{
+			AttachedConstrains.Add(ConstrainRef);
+		}
+	}
+	for (const FRecallPhysicsConstrainHandle& ConstrainRef : AttachedConstrains)
+	{
+		RemoveConstraint(Ops, ConstrainRef.Body1, ConstrainRef.Body2);
+	}
+}
 void FRecallPhysicsBodyTracker::ReleaseBody(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle)
 {
 	if (!BodyRefMap.Contains(Handle))
@@ -43,20 +80,7 @@ void FRecallPhysicsBodyTracker::ReleaseBody(IRecallPhysicsBodyOps& Ops, const FR
 		return;
 	}
 
-	// Constraints must go before the body: Jolt's constraints point at the bodies they connect.
-	TArray<FRecallPhysicsConstrainHandle> AttachedConstrains;
-	for (const FRecallPhysicsConstrainHandle& ConstrainRef : ConstrainRefs)
-	{
-		if (ConstrainRef.Body1 == Handle || ConstrainRef.Body2 == Handle)
-		{
-			AttachedConstrains.Add(ConstrainRef);
-		}
-	}
-	for (const FRecallPhysicsConstrainHandle& ConstrainRef : AttachedConstrains)
-	{
-		Ops.RemoveConstraint(ConstrainRef.Body1, ConstrainRef.Body2);
-		RemoveConstrainRef(ConstrainRef.Body1, ConstrainRef.Body2);
-	}
+	RemoveAttachedConstraints(Ops, [&Handle](const FRecallPhysicsBodyHandle& BodyHandle) { return BodyHandle == Handle; });
 
 	// Keyed like RegisterBody does. The body's own ID is unset when Jolt refused to create it.
 	// This must stay before the BodyRefMap removal: callers may pass the key of BodyRefMap itself (e.g. while iterating
@@ -73,12 +97,88 @@ void FRecallPhysicsBodyTracker::ReleaseBody(IRecallPhysicsBodyOps& Ops, const FR
 	}
 }
 
+void FRecallPhysicsBodyTracker::ReleaseBodies(IRecallPhysicsBodyOps& Ops, const TConstArrayView<FRecallPhysicsBodyHandle> Handles)
+{
+	TSet<FRecallPhysicsBodyHandle> HandleSet;
+	HandleSet.Reserve(Handles.Num());
+	TArray<FRecallPhysicsBodyHandle> HandlesToRelease;
+	HandlesToRelease.Reserve(Handles.Num());
+
+	for (const FRecallPhysicsBodyHandle& Handle : Handles)
+	{
+		bool bAlreadyInSet = false;
+		if (Handle.IsValid() && BodyRefMap.Contains(Handle))
+		{
+			HandleSet.Add(Handle, &bAlreadyInSet);
+			if (!bAlreadyInSet)
+			{
+				HandlesToRelease.Add(Handle);
+			}
+		}
+	}
+
+	if (HandlesToRelease.IsEmpty())
+	{
+		return;
+	}
+
+	// One pass over all constraints instead of one pass per released body.
+	if (!ConstrainRefs.IsEmpty())
+	{
+		RemoveAttachedConstraints(Ops, [&HandleSet](const FRecallPhysicsBodyHandle& BodyHandle) { return HandleSet.Contains(BodyHandle); });
+	}
+
+	TArray<uint32> AddedBodyIDs;
+	TArray<uint32> BodyIDs;
+	AddedBodyIDs.Reserve(HandlesToRelease.Num());
+	BodyIDs.Reserve(HandlesToRelease.Num());
+
+	for (const FRecallPhysicsBodyHandle& Handle : HandlesToRelease)
+	{
+		BodyHandleMap.Remove(Handle.SerialNumber);
+
+		FRecallPhysicsBodyRef BodyRef;
+		if (!BodyRefMap.RemoveAndCopyValue(Handle, BodyRef) || !ensure(BodyRef.Body.IsValid()))
+		{
+			continue;
+		}
+
+		uint32 BodyID = FJPRPhysicsBody::InvalidBodyID;
+		bool bWasAdded = false;
+		if (!BodyRef.Body->DetachForBatchRelease(BodyID, bWasAdded))
+		{
+			// Bodies owning more Jolt state than a single body (characters, vehicles) release themselves.
+			BodyRef.Body->ReleasePhysicsObject();
+			continue;
+		}
+
+		if (BodyID == FJPRPhysicsBody::InvalidBodyID)
+		{
+			continue;
+		}
+
+		BodyIDs.Add(BodyID);
+		if (bWasAdded)
+		{
+			AddedBodyIDs.Add(BodyID);
+		}
+	}
+
+	// Sorted so the Jolt calls do not depend on the order the caller gathered the handles in.
+	AddedBodyIDs.Sort();
+	BodyIDs.Sort();
+	if (BodyIDs.Num() > 0)
+	{
+		Ops.RemoveAndDestroyBodies(AddedBodyIDs, BodyIDs);
+	}
+}
+
 void FRecallPhysicsBodyTracker::ReleaseAll(IRecallPhysicsBodyOps& Ops)
 {
-	for (auto It = ConstrainRefs.CreateConstIterator(); It; ++It)
+	const TArray<FRecallPhysicsConstrainHandle> AllConstrains = ConstrainRefs.Array();
+	for (const FRecallPhysicsConstrainHandle& ConstrainRef : AllConstrains)
 	{
-		Ops.RemoveConstraint(It->Body1, It->Body2);
-		RemoveConstrainRef(It->Body1, It->Body2);
+		RemoveConstraint(Ops, ConstrainRef.Body1, ConstrainRef.Body2);
 	}
 	check(ConstrainRefs.IsEmpty());
 
@@ -88,6 +188,31 @@ void FRecallPhysicsBodyTracker::ReleaseAll(IRecallPhysicsBodyOps& Ops)
 	}
 	check(BodyHandleMap.IsEmpty());
 	check(BodyRefMap.IsEmpty());
+}
+
+bool FRecallPhysicsBodyTracker::AddConstraint(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
+{
+	const FRecallPhysicsBodyRef* BodyRef1 = BodyRefMap.Find(Handle1);
+	const FRecallPhysicsBodyRef* BodyRef2 = BodyRefMap.Find(Handle2);
+	if (BodyRef1 == nullptr || BodyRef2 == nullptr || !BodyRef1->Body.IsValid() || !BodyRef2->Body.IsValid())
+	{
+		return false;
+	}
+
+	const bool bActivate = BodyRef1->Body->IsEnabled() && BodyRef2->Body->IsEnabled();
+	if (!Ops.CreateConstraint(BodyRef1->Body->GetBodyID(), BodyRef2->Body->GetBodyID(), bActivate))
+	{
+		return false;
+	}
+
+	AddConstrainRef(Handle1, Handle2);
+	return true;
+}
+
+void FRecallPhysicsBodyTracker::RemoveConstraint(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
+{
+	Ops.RemoveConstraints(Handle1.SerialNumber, Handle2.SerialNumber);
+	RemoveConstrainRef(Handle1, Handle2);
 }
 
 void FRecallPhysicsBodyTracker::AddConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
@@ -102,6 +227,86 @@ void FRecallPhysicsBodyTracker::RemoveConstrainRef(const FRecallPhysicsBodyHandl
 	const FRecallPhysicsConstrainHandle Handle(Handle1, Handle2);
 	check(ConstrainRefs.Contains(Handle));
 	ConstrainRefs.Remove(Handle);
+}
+
+void FRecallPhysicsBodyTracker::SetLayerOverride(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle, const uint16 Layer)
+{
+	FRecallPhysicsBodyRef* BodyRef = BodyRefMap.Find(Handle);
+	if (BodyRef == nullptr || (BodyRef->LayerOverride.IsValid() && *BodyRef->LayerOverride == Layer))
+	{
+		return;
+	}
+
+	BodyRef->LayerOverride = MakeUnique<uint16>(Layer);
+	if (BodyRef->Body.IsValid())
+	{
+		Ops.SetBodyObjectLayer(BodyRef->Body->GetBodyID(), Layer);
+	}
+}
+
+void FRecallPhysicsBodyTracker::ClearLayerOverride(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle)
+{
+	FRecallPhysicsBodyRef* BodyRef = BodyRefMap.Find(Handle);
+	if (BodyRef == nullptr || !BodyRef->LayerOverride.IsValid())
+	{
+		return;
+	}
+
+	BodyRef->LayerOverride.Reset();
+	if (BodyRef->Body.IsValid())
+	{
+		const int32 Layer = UJPRPhysicsLayerDataAsset::GetLayerIndex(BodyRef->Params.Layer);
+		Ops.SetBodyObjectLayer(BodyRef->Body->GetBodyID(), Layer);
+	}
+}
+
+bool FRecallPhysicsBodyTracker::HasLayerOverride(const FRecallPhysicsBodyHandle& Handle) const
+{
+	const FRecallPhysicsBodyRef* BodyRef = BodyRefMap.Find(Handle);
+	return BodyRef != nullptr && BodyRef->LayerOverride.IsValid();
+}
+
+void FRecallPhysicsBodyTracker::SetMotionType(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle,
+	const EJPRPhysicsMotionType MotionType, const EJPRPhysicsActivation ActivationMode)
+{
+	FRecallPhysicsBodyRef* BodyRef = BodyRefMap.Find(Handle);
+	if (BodyRef == nullptr || !BodyRef->Body.IsValid())
+	{
+		return;
+	}
+
+	const uint32 BodyID = BodyRef->Body->GetBodyID();
+	const EJPRPhysicsMotionType CurrentMotionType = Ops.GetBodyMotionType(BodyID);
+
+	// Static bodies keep their motion type unless they are allowed to change it.
+	if (CurrentMotionType == EJPRPhysicsMotionType::Static && !BodyRef->Params.bAllowDynamicOrKinematic)
+	{
+		return;
+	}
+	if (CurrentMotionType == MotionType)
+	{
+		return;
+	}
+
+	if (MotionType == BodyRef->Params.MotionType) // Default
+	{
+		BodyRef->MotionTypeOverride.Reset();
+	}
+	else
+	{
+		BodyRef->MotionTypeOverride = MakeUnique<EJPRPhysicsMotionType>(MotionType);
+	}
+
+	Ops.SetBodyMotionType(BodyID, MotionType, ActivationMode);
+}
+
+void FRecallPhysicsBodyTracker::ResetMotionType(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle)
+{
+	const FRecallPhysicsBodyRef* BodyRef = BodyRefMap.Find(Handle);
+	if (BodyRef != nullptr && BodyRef->MotionTypeOverride.IsValid())
+	{
+		SetMotionType(Ops, Handle, BodyRef->Params.MotionType);
+	}
 }
 
 FJPRPhysicsBodySnapshot FRecallPhysicsBodyTracker::TakeBodySnapshot(const FRecallPhysicsBodyHandle& Handle) const
@@ -258,8 +463,7 @@ void FRecallPhysicsBodyTracker::Restore(IRecallPhysicsBodyOps& Ops, const FRecal
 			}
 		}
 
-		Ops.RemoveConstraint(ConstrainRef.Body1, ConstrainRef.Body2);
-		RemoveConstrainRef(ConstrainRef.Body1, ConstrainRef.Body2);
+		RemoveConstraint(Ops, ConstrainRef.Body1, ConstrainRef.Body2);
 	}
 
 	for (const FRecallPhysicsBodyHandle& HandleToRelease : HandlesToRelease)
@@ -272,7 +476,8 @@ void FRecallPhysicsBodyTracker::Restore(IRecallPhysicsBodyOps& Ops, const FRecal
 	{
 		check(NewHandle.IsValid());
 		const FJPRPhysicsBodySnapshot& BodySnapshot = InData.Bodies[NewHandle];
-		Ops.CreateBody(NewHandle, BodySnapshot);
+		// Bodies of static entities are never saved, so every restored body is restorable.
+		CreateBody(Ops, BodySnapshot.Entity, BodySnapshot.Shape, BodySnapshot.Params, /*bRestoreBody*/ true, NewHandle);
 	}
 
 	// Re-apply body settings
@@ -297,27 +502,31 @@ void FRecallPhysicsBodyTracker::Restore(IRecallPhysicsBodyOps& Ops, const FRecal
 
 		if (BodySnapshot.bUseLayerOverride)
 		{
-			Ops.SetLayerOverride(Handle, BodySnapshot.LayerOverride);
+			SetLayerOverride(Ops, Handle, BodySnapshot.LayerOverride);
 		}
 		else if (BodyRef.LayerOverride.IsValid())
 		{
-			Ops.ClearLayerOverride(Handle);
+			ClearLayerOverride(Ops, Handle);
 		}
 
 		if (BodySnapshot.bUseMotionTypeOverride)
 		{
-			Ops.SetMotionType(Handle, BodySnapshot.MotionTypeOverride);
+			SetMotionType(Ops, Handle, BodySnapshot.MotionTypeOverride);
 		}
 		else if (BodyRef.MotionTypeOverride.IsValid())
 		{
-			Ops.ResetMotionType(Handle);
+			ResetMotionType(Ops, Handle);
 		}
 	}
 
 	// Create new constrains
 	for (const FRecallPhysicsConstrainHandle& ConstrainSnapshot : NewConstrains)
 	{
-		Ops.CreateConstraint(ConstrainSnapshot.Body1, ConstrainSnapshot.Body2);
+		if (!AddConstraint(Ops, ConstrainSnapshot.Body1, ConstrainSnapshot.Body2))
+		{
+			UE_LOG(LogRecallPhysicsBodyTracker, Warning, TEXT("%hs Failed to restore the constraint between Body<%u> and Body<%u>"),
+				__FUNCTION__, ConstrainSnapshot.Body1.SerialNumber, ConstrainSnapshot.Body2.SerialNumber);
+		}
 	}
 
 	Ops.RestoreState(InData.Data, GetBodiesSortedBySerialNumber());

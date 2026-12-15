@@ -25,24 +25,37 @@ void SaveEntityManager(const FMassEntityManager& EntityManager, int32 LastStatic
 	NewSnapshot.EntityCount = Entities.Num();
 
 	// Cache our entities first so we know the size of the arrays, and we can order them by absolute index.
-	for (const FMassEntityHandle& Entity : Entities)
 	{
+		// Scope the whole loop, never per entity: a per-entity scope costs more than the loop body.
 		QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_CacheArchetypes);
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Save CacheArchetypes")));
+		TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_CacheArchetypes);
 
-		const FMassArchetypeHandle ArchetypeHandle = EntityManager.GetArchetypeForEntity(Entity);
+		// Entities of the same archetype are often contiguous, so remember the last cache to skip the map lookup.
+		// The pointer is only kept while no new archetype is added: FindOrAdd can reallocate the map.
+		FMassArchetypeHandle LastArchetypeHandle;
+		FRecallArchetypeSaveCache* LastArchetypeCache = nullptr;
 
-		FRecallArchetypeSaveCache& ArchetypeCache = ArchetypeCacheMap.FindOrAdd(ArchetypeHandle);
-		if (ArchetypeCache.Entities.Num() == 0) // New archetype
+		for (const FMassEntityHandle& Entity : Entities)
 		{
-			ArchetypeHandlesCache.Add(ArchetypeHandle);
+			const FMassArchetypeHandle ArchetypeHandle = EntityManager.GetArchetypeForEntity(Entity);
+
+			if (LastArchetypeCache == nullptr || ArchetypeHandle != LastArchetypeHandle)
+			{
+				LastArchetypeCache = &ArchetypeCacheMap.FindOrAdd(ArchetypeHandle);
+				LastArchetypeHandle = ArchetypeHandle;
+
+				if (LastArchetypeCache->Entities.Num() == 0) // New archetype
+				{
+					ArchetypeHandlesCache.Add(ArchetypeHandle);
+				}
+			}
+
+			FRecallEntitySaveCache& EntityCache = LastArchetypeCache->Entities.AddDefaulted_GetRef();
+			EntityCache.Entity = Entity;
+			EntityManager.GetArchetypeInternalIndexForEntity(Entity, ArchetypeHandle, EntityCache.AbsoluteIndex, EntityCache.ChunkIndex);
+
+			NewSnapshot.LastEntityIndex = FMath::Max(Entity.Index, NewSnapshot.LastEntityIndex);
 		}
-
-		FRecallEntitySaveCache& EntityCache = ArchetypeCache.Entities.AddDefaulted_GetRef();
-		EntityCache.Entity = Entity;
-		EntityManager.GetArchetypeInternalIndexForEntity(Entity, ArchetypeHandle, EntityCache.AbsoluteIndex, EntityCache.ChunkIndex);
-
-		NewSnapshot.LastEntityIndex = FMath::Max(Entity.Index, NewSnapshot.LastEntityIndex);
 	}
 
 	// Save our entities by using the cache as reference.
@@ -60,7 +73,7 @@ void SaveEntityManager(const FMassEntityManager& EntityManager, int32 LastStatic
 
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_CopySharedFragments);
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Save CopySharedFragments")));
+		TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_CopySharedFragments);
 
 		NewSnapshot.SetSharedFragmentsMap(EntityManager.GetSharedFragmentValuesMap());
 	}
@@ -71,7 +84,7 @@ void SaveArchetypeSnapshot(const FMassEntityManager& EntityManager, int32 LastSt
 	const FMassArchetypeHandle& ArchetypeHandle, FRecallArchetypeSaveCache& ArchetypeCache)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_CopyArchetypes);
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Save CopyArchetype")));
+	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_CopyArchetype);
 
 	// Order our archetype entities by AbsoluteIndex
 	ArchetypeCache.Entities.Sort([](const FRecallEntitySaveCache& lEntityCache, const FRecallEntitySaveCache& rEntityCache)
@@ -99,7 +112,7 @@ void SaveArchetypeSnapshot(const FMassEntityManager& EntityManager, int32 LastSt
 	for (int32 ChunkIndex = 0; ChunkIndex < ChunkCount; ChunkIndex++)
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_CopyChunk);
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Save CopyChunk")));
+		TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_CopyChunk);
 
 		FRecallChunkSnapshot& ChunkSnapshot = ArcheTypeSnapshot.ChunkSnapshots[ChunkIndex];
 		ChunkSnapshot.SharedFragmentValues.Set(EntityManager, EntityManager.GetArchetypeSharedFragmentValues(ArchetypeHandle, ChunkIndex));
@@ -138,11 +151,12 @@ void SaveArchetypeSnapshot(const FMassEntityManager& EntityManager, int32 LastSt
 
 	TArray<FRecallChunkSnapshot>& ChunkSnapshots = ArcheTypeSnapshot.ChunkSnapshots;
 
+	// Scope around the whole ParallelFor, never per entity.
+	QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_GetEntityData);
+	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_GetEntityData);
+
 	ParallelFor(MutableEntities.Num(), [&EntityManager, &MutableEntities, &ChunkSnapshots](int32 Index)
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_GetEntityData);
-			TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Save GetEntityData")));
-
 			const FRecallMutableEntityCache& MutableEntity = MutableEntities[Index];
 
 			FRecallEntitySnapshot& EntitySnapshot = ChunkSnapshots[MutableEntity.ChunkIndex].EntitySnapshots[MutableEntity.EntityIndex];

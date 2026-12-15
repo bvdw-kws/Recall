@@ -12,21 +12,21 @@
 class URecallPhysicsSubsystem;
 
 /**
- * Production implementation of the tracker operations, backed by the Jolt world and the object factories of the
- * physics subsystem. It is a friend of URecallPhysicsSubsystem so it can reach the protected creation/Jolt entry points.
+ * Production IRecallPhysicsBodyOps: the object factories and the Jolt world of the physics subsystem.
+ * A friend of URecallPhysicsSubsystem so it can reach its protected Jolt entry points.
  */
 class FRecallPhysicsSnapshotOps final : public IRecallPhysicsBodyOps
 {
 public:
 	explicit FRecallPhysicsSnapshotOps(URecallPhysicsSubsystem& InSubsystem) : Subsystem(InSubsystem) {}
 
-	virtual void CreateBody(const FRecallPhysicsBodyHandle& Handle, const FJPRPhysicsBodySnapshot& Snapshot) override;
-	virtual void CreateConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) override;
-	virtual void RemoveConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) override;
-	virtual void SetLayerOverride(const FRecallPhysicsBodyHandle& Handle, uint16 Layer) override;
-	virtual void ClearLayerOverride(const FRecallPhysicsBodyHandle& Handle) override;
-	virtual void SetMotionType(const FRecallPhysicsBodyHandle& Handle, EJPRPhysicsMotionType MotionType) override;
-	virtual void ResetMotionType(const FRecallPhysicsBodyHandle& Handle) override;
+	virtual TSharedPtr<FJPRPhysicsBody> CreateBody(uint32 BodyID, const FInstancedStruct& Shape, const FJPRPhysicsBodyParameters& Params) override;
+	virtual bool CreateConstraint(uint32 BodyID1, uint32 BodyID2, bool bActivate) override;
+	virtual void RemoveConstraints(uint32 BodyID1, uint32 BodyID2) override;
+	virtual void RemoveAndDestroyBodies(TConstArrayView<uint32> AddedBodyIDs, TConstArrayView<uint32> BodyIDs) override;
+	virtual void SetBodyObjectLayer(uint32 BodyID, uint16 Layer) override;
+	virtual EJPRPhysicsMotionType GetBodyMotionType(uint32 BodyID) const override;
+	virtual void SetBodyMotionType(uint32 BodyID, EJPRPhysicsMotionType MotionType, EJPRPhysicsActivation ActivationMode) override;
 	virtual TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override;
 	virtual bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override;
 

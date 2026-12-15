@@ -534,4 +534,256 @@ bool FRecallPhysicsReleaseAllWhileIteratingTest::RunTest(const FString& Paramete
 	return true;
 }
 
+// -------------------------------------------------------------------------------------------------------------
+// Disabled bodies: Jolt only saves the state of bodies that are in the simulation (BodyManager::SaveState skips bodies
+// outside the broad phase). Without saving them ourselves, a rollback lost the position/rotation/velocity of every
+// disabled body: a released disabled body came back at its creation position, and a disabled body that moved after the
+// save kept its new position.
+// -------------------------------------------------------------------------------------------------------------
+
+namespace RecallTestSuite::PhysicsRollback
+{
+	/** Spawns bodies, lets them fall for a few ticks, and disables DisabledIndex so it leaves the simulation mid-fall. */
+	TArray<FRecallPhysicsBodyHandle> SpawnWithDisabledBody(FRecallTestPhysicsSimulation& Sim, const int32 DisabledIndex)
+	{
+		TArray<FRecallPhysicsBodyHandle> Handles;
+		for (int32 Index = 0; Index < 20; ++Index)
+		{
+			Handles.Add(Sim.SpawnBody(GridPosition(Index)));
+		}
+		for (int32 Tick = 0; Tick < 5; ++Tick)
+		{
+			Sim.Step();
+		}
+		Sim.Tracker.FindBodyRef(Handles[DisabledIndex])->Body->Desactivate();
+		for (int32 Tick = 0; Tick < 5; ++Tick)
+		{
+			Sim.Step();
+		}
+		return Handles;
+	}
+
+	FString FirstStateDiff(const TArray<float>& A, const TArray<float>& B)
+	{
+		if (A.Num() != B.Num())
+		{
+			return FString::Printf(TEXT("size %d vs %d"), A.Num(), B.Num());
+		}
+		for (int32 Index = 0; Index < A.Num(); ++Index)
+		{
+			if (A[Index] != B[Index])
+			{
+				// 7 floats per body: serial, position xyz, velocity xyz.
+				return FString::Printf(TEXT("body serial %.0f component %d: %f vs %f"), A[(Index / 7) * 7], Index % 7, A[Index], B[Index]);
+			}
+		}
+		return FString();
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsDisabledBodyReleasedTest, "Recall.Physics.Rollback.DisabledBody.Released",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsDisabledBodyReleasedTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	FRecallTestPhysicsSimulation Sim;
+	const TArray<FRecallPhysicsBodyHandle> Handles = SpawnWithDisabledBody(Sim, 6);
+
+	const FRecallPhysicsSnapshot Snapshot = Sim.Save();
+	const TArray<float> SavedState = Sim.CaptureState();
+
+	Sim.ReleaseBody(Handles[6]);
+	Sim.Step();
+
+	Sim.Restore(Snapshot);
+
+	TestEqual(TEXT("Released disabled body gets its position and velocity back"), FirstStateDiff(Sim.CaptureState(), SavedState), FString());
+	TestFalse(TEXT("Restored body is still disabled"), Sim.Tracker.FindBodyRef(Handles[6])->Body->IsEnabled());
+	TestEqual(TEXT("Bookkeeping is consistent after restore"), Join(Sim.Validate()), FString());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsDisabledBodyMovedTest, "Recall.Physics.Rollback.DisabledBody.MovedAfterSave",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsDisabledBodyMovedTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	FRecallTestPhysicsSimulation Sim;
+	const TArray<FRecallPhysicsBodyHandle> Handles = SpawnWithDisabledBody(Sim, 6);
+
+	const FRecallPhysicsSnapshot Snapshot = Sim.Save();
+	const TArray<float> SavedState = Sim.CaptureState();
+
+	// Teleport the disabled body (e.g. gameplay moving a pooled body while it is out of the simulation).
+	const JPH::BodyID BodyID(Sim.Tracker.FindBodyRef(Handles[6])->Body->GetBodyID());
+	Sim.World.PhysicsSystem->GetBodyInterface().SetPositionAndRotation(BodyID, JPH::RVec3(50, 50, 50), JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
+	Sim.World.PhysicsSystem->GetBodyInterface().SetLinearVelocity(BodyID, JPH::Vec3(1, 2, 3));
+	Sim.Step();
+
+	Sim.Restore(Snapshot);
+
+	TestEqual(TEXT("Moved disabled body gets its saved position and velocity back"), FirstStateDiff(Sim.CaptureState(), SavedState), FString());
+	TestEqual(TEXT("Bookkeeping is consistent after restore"), Join(Sim.Validate()), FString());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsDisabledBodyReenabledTest, "Recall.Physics.Rollback.DisabledBody.ReenabledAfterSave",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsDisabledBodyReenabledTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	FRecallTestPhysicsSimulation Sim;
+	const TArray<FRecallPhysicsBodyHandle> Handles = SpawnWithDisabledBody(Sim, 6);
+
+	const FRecallPhysicsSnapshot Snapshot = Sim.Save();
+	const TArray<float> SavedState = Sim.CaptureState();
+
+	// Back in the simulation after the save: it falls on.
+	Sim.Tracker.FindBodyRef(Handles[6])->Body->Activate();
+	for (int32 Tick = 0; Tick < 10; ++Tick)
+	{
+		Sim.Step();
+	}
+
+	Sim.Restore(Snapshot);
+
+	TestEqual(TEXT("Re-enabled body gets its saved position and velocity back"), FirstStateDiff(Sim.CaptureState(), SavedState), FString());
+	TestFalse(TEXT("Restored body is disabled again"), Sim.Tracker.FindBodyRef(Handles[6])->Body->IsEnabled());
+	TestEqual(TEXT("Bookkeeping is consistent after restore"), Join(Sim.Validate()), FString());
+
+	// Same trajectory as a world that never rolled back once it is enabled again.
+	FRecallTestPhysicsSimulation Reference;
+	const TArray<FRecallPhysicsBodyHandle> ReferenceHandles = SpawnWithDisabledBody(Reference, 6);
+	Sim.Tracker.FindBodyRef(Handles[6])->Body->Activate();
+	Reference.Tracker.FindBodyRef(ReferenceHandles[6])->Body->Activate();
+	for (int32 Tick = 0; Tick < 10; ++Tick)
+	{
+		Sim.Step();
+		Reference.Step();
+	}
+	TestEqual(TEXT("Restored world simulates like a world that never rolled back"), FirstStateDiff(Sim.CaptureState(), Reference.CaptureState()), FString());
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// Batch release (URecallBodyFragmentDestructor): FRecallPhysicsBodyTracker::ReleaseBodies must leave the tracker and Jolt
+// exactly as one ReleaseBody per handle does, including constraints, disabled bodies, duplicates and invalid handles,
+// and a rollback over the batch release must bring everything back.
+// -------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsBatchReleaseTest, "Recall.Physics.Rollback.BatchRelease",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsBatchReleaseTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	constexpr int32 NumBodies = 300;
+
+	auto Setup = [this](FRecallTestPhysicsSimulation& Sim, TArray<FRecallPhysicsBodyHandle>& OutHandles)
+	{
+		for (int32 Index = 0; Index < NumBodies; ++Index)
+		{
+			OutHandles.Add(Sim.SpawnBody(GridPosition(Index)));
+		}
+		TestTrue(TEXT("Constraint 0-1 created"), Sim.AddConstraint(OutHandles[0], OutHandles[1]));
+		TestTrue(TEXT("Constraint 3-4 created"), Sim.AddConstraint(OutHandles[3], OutHandles[4]));
+		TestTrue(TEXT("Constraint 7-200 created"), Sim.AddConstraint(OutHandles[7], OutHandles[200]));
+		TestTrue(TEXT("Constraint 10-11 created"), Sim.AddConstraint(OutHandles[10], OutHandles[11]));
+
+		// A body that is not in the simulation any more must not be removed from it again.
+		Sim.Tracker.FindBodyRef(OutHandles[6])->Body->Desactivate();
+
+		for (int32 Tick = 0; Tick < 5; ++Tick)
+		{
+			Sim.Step();
+		}
+	};
+
+	auto BuildReleaseList = [](const TArray<FRecallPhysicsBodyHandle>& Handles)
+	{
+		TArray<FRecallPhysicsBodyHandle> ToRelease;
+		for (int32 Index = 0; Index < Handles.Num(); Index += 3)
+		{
+			ToRelease.Add(Handles[Index]); // 0, 3, 6 (disabled), ..., one end of the constraints 0-1 and 3-4
+		}
+		ToRelease.Add(Handles[200]);        // other end of 7-200
+		ToRelease.Add(Handles[3]);          // duplicate
+		ToRelease.Add(FRecallPhysicsBodyHandle::Invalid());
+		return ToRelease;
+	};
+
+	FRecallTestPhysicsSimulation PerBody;
+	TArray<FRecallPhysicsBodyHandle> PerBodyHandles;
+	Setup(PerBody, PerBodyHandles);
+
+	FRecallTestPhysicsSimulation Batch;
+	TArray<FRecallPhysicsBodyHandle> BatchHandles;
+	Setup(Batch, BatchHandles);
+
+	const FRecallPhysicsSnapshot Snapshot = Batch.Save();
+	const TArray<float> SavedState = Batch.CaptureState();
+	const FRecallPhysicsSnapshot PerBodySnapshot = PerBody.Save();
+
+	// Reports the first value that differs (7 floats per body: serial, position xyz, velocity xyz).
+	auto FirstDiff = [](const TArray<float>& A, const TArray<float>& B)
+	{
+		if (A.Num() != B.Num())
+		{
+			return FString::Printf(TEXT("size %d vs %d"), A.Num(), B.Num());
+		}
+		for (int32 Index = 0; Index < A.Num(); ++Index)
+		{
+			if (A[Index] != B[Index])
+			{
+				return FString::Printf(TEXT("body serial %.0f component %d: %f vs %f"), A[(Index / 7) * 7], Index % 7, A[Index], B[Index]);
+			}
+		}
+		return FString();
+	};
+
+	for (const FRecallPhysicsBodyHandle& Handle : BuildReleaseList(PerBodyHandles))
+	{
+		PerBody.ReleaseBody(Handle);
+	}
+	Batch.ReleaseBodies(BuildReleaseList(BatchHandles));
+
+	TestEqual(TEXT("Per-body release is consistent"), Join(PerBody.Validate()), FString());
+	TestEqual(TEXT("Batch release is consistent"), Join(Batch.Validate()), FString());
+	TestTrue(TEXT("Same bodies left"), PerBody.GetSortedHandles() == Batch.GetSortedHandles());
+	TestEqual(TEXT("Same constraints left"), Batch.Tracker.GetConstrainRefs().Num(), PerBody.Tracker.GetConstrainRefs().Num());
+	TestEqual(TEXT("Only the 10-11 constraint survives"), Batch.Tracker.GetConstrainRefs().Num(), 1);
+	TestEqual(TEXT("Same Jolt body count"), static_cast<int32>(Batch.World.GetNumBodies()), static_cast<int32>(PerBody.World.GetNumBodies()));
+	TestTrue(TEXT("Same position/velocity for the bodies left"), Batch.CaptureState() == PerBody.CaptureState());
+
+	for (int32 Tick = 0; Tick < 10; ++Tick)
+	{
+		Batch.Step();
+	}
+	TestEqual(TEXT("Batch-released world keeps simulating consistently"), Join(Batch.Validate()), FString());
+
+	// Rollback over both releases (the disabled body included, see Recall.Physics.Rollback.DisabledBody).
+	PerBody.Restore(PerBodySnapshot);
+	Batch.Restore(Snapshot);
+	TestEqual(TEXT("Consistent after restoring over a batch release"), Join(Batch.Validate()), FString());
+	TestEqual(TEXT("Restoring over a batch release gives the same state as over a per-body release"),
+		FirstDiff(Batch.CaptureState(), PerBody.CaptureState()), FString());
+	TestTrue(TEXT("Same bodies after restore"), Batch.GetSortedHandles() == PerBody.GetSortedHandles());
+	TestEqual(TEXT("State is identical after restoring over a batch release"), FirstDiff(Batch.CaptureState(), SavedState), FString());
+	TestEqual(TEXT("Constraints are back after restore"), Batch.Tracker.GetConstrainRefs().Num(), 4);
+
+	// Releasing nothing, or only unknown handles, does nothing.
+	const int32 NumBodiesBefore = static_cast<int32>(Batch.World.GetNumBodies());
+	Batch.ReleaseBodies({});
+	Batch.ReleaseBodies({ FRecallPhysicsBodyHandle::Invalid(), FRecallPhysicsBodyHandle{ 100000 } });
+	TestEqual(TEXT("Unknown handles are ignored"), static_cast<int32>(Batch.World.GetNumBodies()), NumBodiesBefore);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

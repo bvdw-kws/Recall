@@ -10,42 +10,39 @@
 #include "System/Physics/RecallPhysicsSnapshot.h"
 #include "System/Physics/RecallPhysicsSubsystem.h"
 
-void FRecallPhysicsSnapshotOps::CreateBody(const FRecallPhysicsBodyHandle& Handle, const FJPRPhysicsBodySnapshot& Snapshot)
+TSharedPtr<FJPRPhysicsBody> FRecallPhysicsSnapshotOps::CreateBody(const uint32 BodyID, const FInstancedStruct& Shape, const FJPRPhysicsBodyParameters& Params)
 {
-	const FJPRPhysicsShape& Shape = Snapshot.Shape.Get<FJPRPhysicsShape>();
-	FRecallPhysicsBodyHandle NewHandle = Handle;
-	Subsystem.CreateShape_Internal(Snapshot.Entity, Snapshot.Shape, Shape.FactoryClass, Snapshot.Params, NewHandle);
+	return Subsystem.CreateBodyFromShape(BodyID, Shape, Shape.Get<FJPRPhysicsShape>().FactoryClass, Params);
 }
 
-void FRecallPhysicsSnapshotOps::CreateConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
+bool FRecallPhysicsSnapshotOps::CreateConstraint(const uint32 BodyID1, const uint32 BodyID2, const bool bActivate)
 {
-	Subsystem.CreateFixedConstrain(Handle1, Handle2);
+	return Subsystem.CreateFixedConstraint(BodyID1, BodyID2, bActivate);
 }
 
-void FRecallPhysicsSnapshotOps::RemoveConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
+void FRecallPhysicsSnapshotOps::RemoveConstraints(const uint32 BodyID1, const uint32 BodyID2)
 {
-	// Jolt side only, the tracker owns the reference.
-	Subsystem.RemoveFixedConstraints(Handle1.SerialNumber, Handle2.SerialNumber);
+	Subsystem.RemoveFixedConstraints(BodyID1, BodyID2);
 }
 
-void FRecallPhysicsSnapshotOps::SetLayerOverride(const FRecallPhysicsBodyHandle& Handle, const uint16 Layer)
+void FRecallPhysicsSnapshotOps::RemoveAndDestroyBodies(const TConstArrayView<uint32> AddedBodyIDs, const TConstArrayView<uint32> BodyIDs)
 {
-	Subsystem.SetLayerOverride(Handle, Layer);
+	Subsystem.RemoveAndDestroyBodies(AddedBodyIDs, BodyIDs);
 }
 
-void FRecallPhysicsSnapshotOps::ClearLayerOverride(const FRecallPhysicsBodyHandle& Handle)
+void FRecallPhysicsSnapshotOps::SetBodyObjectLayer(const uint32 BodyID, const uint16 Layer)
 {
-	Subsystem.ClearLayerOverride(Handle);
+	Subsystem.SetBodyObjectLayer(BodyID, Layer);
 }
 
-void FRecallPhysicsSnapshotOps::SetMotionType(const FRecallPhysicsBodyHandle& Handle, const EJPRPhysicsMotionType MotionType)
+EJPRPhysicsMotionType FRecallPhysicsSnapshotOps::GetBodyMotionType(const uint32 BodyID) const
 {
-	Subsystem.SetMotionType(Handle, MotionType);
+	return Subsystem.GetBodyMotionType(BodyID);
 }
 
-void FRecallPhysicsSnapshotOps::ResetMotionType(const FRecallPhysicsBodyHandle& Handle)
+void FRecallPhysicsSnapshotOps::SetBodyMotionType(const uint32 BodyID, const EJPRPhysicsMotionType MotionType, const EJPRPhysicsActivation ActivationMode)
 {
-	Subsystem.ResetMotionType(Handle);
+	Subsystem.SetBodyMotionType(BodyID, MotionType, ActivationMode);
 }
 
 TArray<uint8> FRecallPhysicsSnapshotOps::SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies)

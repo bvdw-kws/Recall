@@ -30,8 +30,9 @@ struct FRecallPhysicsBodyRef
 };
 
 /**
- * Everything the tracker needs from the outside world (Jolt, the object factory, the entity system).
- * URecallPhysicsSubsystem provides the production implementation, automation tests provide a standalone one.
+ * The physics backend the tracker drives: Jolt-level operations on body IDs, with no bookkeeping of their own.
+ * URecallPhysicsSubsystem provides the production implementation (object factories + its Jolt world), automation tests
+ * provide one on a standalone Jolt world. All the logic around them lives in FRecallPhysicsBodyTracker, so both run it.
  */
 class IRecallPhysicsBodyOps
 {
@@ -39,24 +40,26 @@ public:
 	virtual ~IRecallPhysicsBodyOps() = default;
 
 	/**
-	 * Create the body described by Snapshot using exactly Handle (BodyID == Handle.SerialNumber) and register it
-	 * in the tracker (FRecallPhysicsBodyTracker::RegisterBody).
+	 * Create the body object for Shape with exactly BodyID. Returns the object even when Jolt refused the body (it is
+	 * still tracked, so it can be released and its handle freed); returns null only if no object could be built.
 	 */
-	virtual void CreateBody(const FRecallPhysicsBodyHandle& Handle, const FJPRPhysicsBodySnapshot& Snapshot) = 0;
+	virtual TSharedPtr<FJPRPhysicsBody> CreateBody(uint32 BodyID, const FInstancedStruct& Shape, const FJPRPhysicsBodyParameters& Params) = 0;
 
-	/** Create the Jolt constraint and register it in the tracker (FRecallPhysicsBodyTracker::AddConstrainRef). */
-	virtual void CreateConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) = 0;
+	/** Add a fixed constraint between two existing bodies. Returns false if Jolt refused it. */
+	virtual bool CreateConstraint(uint32 BodyID1, uint32 BodyID2, bool bActivate) = 0;
+
+	/** Remove the constraint(s) between two bodies. Must run while both bodies still exist. */
+	virtual void RemoveConstraints(uint32 BodyID1, uint32 BodyID2) = 0;
 
 	/**
-	 * Remove the Jolt constraint(s) between the two bodies. Only the Jolt side: the tracker removes its own
-	 * reference (FRecallPhysicsBodyTracker::RemoveConstrainRef). Must run while both bodies still exist.
+	 * Remove AddedBodyIDs from the simulation, then destroy BodyIDs, in batched calls.
+	 * AddedBodyIDs is a subset of BodyIDs. Both are sorted by ID.
 	 */
-	virtual void RemoveConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) = 0;
+	virtual void RemoveAndDestroyBodies(TConstArrayView<uint32> AddedBodyIDs, TConstArrayView<uint32> BodyIDs) = 0;
 
-	virtual void SetLayerOverride(const FRecallPhysicsBodyHandle& Handle, uint16 Layer) = 0;
-	virtual void ClearLayerOverride(const FRecallPhysicsBodyHandle& Handle) = 0;
-	virtual void SetMotionType(const FRecallPhysicsBodyHandle& Handle, EJPRPhysicsMotionType MotionType) = 0;
-	virtual void ResetMotionType(const FRecallPhysicsBodyHandle& Handle) = 0;
+	virtual void SetBodyObjectLayer(uint32 BodyID, uint16 Layer) = 0;
+	virtual EJPRPhysicsMotionType GetBodyMotionType(uint32 BodyID) const = 0;
+	virtual void SetBodyMotionType(uint32 BodyID, EJPRPhysicsMotionType MotionType, EJPRPhysicsActivation ActivationMode) = 0;
 
 	/** Serialize the Jolt world and the given bodies (sorted by serial number). */
 	virtual TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) = 0;
@@ -64,8 +67,10 @@ public:
 };
 
 /**
- * Owns the handle -> body bookkeeping of the physics subsystem and implements the snapshot save/restore diff
- * on top of it. It is a plain C++ class (no UObject, no UWorld) so it can be driven by automation tests.
+ * Owns the handle -> body bookkeeping of the physics subsystem and all the logic on top of it: body creation and
+ * release, constraints, layer/motion type overrides and the snapshot save/restore diff. It is a plain C++ class
+ * (no UObject, no UWorld, no locking) that talks to Jolt only through IRecallPhysicsBodyOps, so automation tests run
+ * the production logic on a standalone Jolt world. URecallPhysicsSubsystem adds the locking and phase checks.
  * The bookkeeping is private: it only changes through the methods below, which keep the maps consistent.
  */
 class RECALLPHYSICSMODULE_API FRecallPhysicsBodyTracker
@@ -105,7 +110,12 @@ public:
 	// Bodies
 	//----------------------------------------------------------------------//
 
-	void RegisterBody(const FRecallPhysicsBodyHandle& Handle, FRecallPhysicsBodyRef&& BodyRef);
+	/**
+	 * Create a body and register it. Uses Handle when it is valid (snapshot restore), allocates one otherwise.
+	 * Returns the body handle, or an invalid handle if every serial number is in use.
+	 */
+	FRecallPhysicsBodyHandle CreateBody(IRecallPhysicsBodyOps& Ops, const FMassEntityHandle& Entity, const FInstancedStruct& Shape,
+		const FJPRPhysicsBodyParameters& Params, bool bRestoreBody = true, FRecallPhysicsBodyHandle Handle = FRecallPhysicsBodyHandle());
 
 	/**
 	 * Unregister and release the Jolt object of a body. Does nothing if the handle is unknown.
@@ -114,6 +124,13 @@ public:
 	 * the implementation must not read it after removing the entry.
 	 */
 	void ReleaseBody(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle);
+
+	/**
+	 * Same result as calling ReleaseBody for each handle, in order, but much cheaper for many bodies: the constraints
+	 * are scanned once, and the Jolt bodies are removed/destroyed in one batched call. Unknown, invalid and duplicate
+	 * handles are ignored. Handles must not be keys of the body map (copy them first).
+	 */
+	void ReleaseBodies(IRecallPhysicsBodyOps& Ops, TConstArrayView<FRecallPhysicsBodyHandle> Handles);
 
 	/** Remove every constraint, then release every body. */
 	void ReleaseAll(IRecallPhysicsBodyOps& Ops);
@@ -133,10 +150,29 @@ public:
 	// Constraints
 	//----------------------------------------------------------------------//
 
-	void AddConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
-	void RemoveConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
+	/**
+	 * Create a fixed constraint between two tracked bodies (active only if both bodies are enabled) and track it.
+	 * Returns false, tracking nothing, if a body is unknown or the backend refused the constraint.
+	 */
+	bool AddConstraint(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
+
+	/** Remove the constraint between two bodies. It must be tracked. */
+	void RemoveConstraint(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
 
 	const TSet<FRecallPhysicsConstrainHandle>& GetConstrainRefs() const { return ConstrainRefs; }
+
+	//----------------------------------------------------------------------//
+	// Overrides (part of the snapshot)
+	//----------------------------------------------------------------------//
+
+	void SetLayerOverride(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle, uint16 Layer);
+	void ClearLayerOverride(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle);
+	bool HasLayerOverride(const FRecallPhysicsBodyHandle& Handle) const;
+
+	/** Does nothing for static bodies, unless their parameters allow them to become dynamic or kinematic. */
+	void SetMotionType(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle, EJPRPhysicsMotionType MotionType,
+		EJPRPhysicsActivation ActivationMode = EJPRPhysicsActivation::Activate);
+	void ResetMotionType(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsBodyHandle& Handle);
 
 	//----------------------------------------------------------------------//
 	// Snapshots
@@ -146,6 +182,12 @@ public:
 	void Restore(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsSnapshot& InSnapshot);
 
 private:
+	void RegisterBody(const FRecallPhysicsBodyHandle& Handle, FRecallPhysicsBodyRef&& BodyRef);
+	void AddConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
+	void RemoveConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
+	/** Remove (backend and tracking) every constraint attached to one of the bodies. */
+	void RemoveAttachedConstraints(IRecallPhysicsBodyOps& Ops, TFunctionRef<bool(const FRecallPhysicsBodyHandle&)> IsReleased);
+
 	FJPRPhysicsBodySnapshot TakeBodySnapshot(const FRecallPhysicsBodyHandle& Handle) const;
 	TArray<TSharedPtr<FJPRPhysicsBody>> GetBodiesSortedBySerialNumber() const;
 

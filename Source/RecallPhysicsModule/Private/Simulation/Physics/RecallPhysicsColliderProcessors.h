@@ -27,6 +27,7 @@ protected:
 private:
 	FMassEntityQuery EntityQuery;
 
+	TSharedPtr<struct FRecallBodyFragmentCacheManager> CacheManager;
 };
 
 UCLASS()

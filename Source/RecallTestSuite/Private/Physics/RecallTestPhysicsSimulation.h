@@ -13,9 +13,9 @@
 namespace RecallTestPhysics
 {
 	/**
-	 * Does what URecallPhysicsSubsystem does around the tracker, on top of a standalone Jolt world:
-	 * spawns/releases bodies, steps the simulation, takes snapshots and restores them.
-	 * It mirrors URecallPhysicsSubsystem::CreateShape_Internal / ReleaseBody_Internal / Save / Restore.
+	 * The production FRecallPhysicsBodyTracker (all the body, constraint and snapshot logic of URecallPhysicsSubsystem)
+	 * on a standalone Jolt world. This class is only the Jolt backend (IRecallPhysicsBodyOps) plus test helpers:
+	 * it does not re-implement any of the subsystem logic.
 	 */
 	class FRecallTestPhysicsSimulation final : public IRecallPhysicsBodyOps
 	{
@@ -30,76 +30,49 @@ namespace RecallTestPhysics
 		FRecallTestPhysicsWorld World;
 		FRecallPhysicsBodyTracker Tracker;
 
-		/** Number of times Jolt refused to create a body (the handle serial/BodyID was not accepted). */
+		/** Number of bodies that could not be created (no free serial number, or Jolt refused the BodyID). */
 		int32 NumFailedSpawns = 0;
 		/** Serial of the first body Jolt refused to create, 0 if none. */
 		uint32 FirstFailedSerial = 0;
 
-		// ---- Subsystem-like API ---------------------------------------------------------------------
+		// ---- Tracker shortcuts ----------------------------------------------------------------------
 
-		/** Mirrors URecallPhysicsSubsystem::CreateShape. */
+		/** Creates an enabled sphere at Position, the way an entity body is created then enabled by its constructor. */
 		FRecallPhysicsBodyHandle SpawnBody(const FVector3f& Position)
 		{
-			const FRecallPhysicsBodyHandle Handle = Tracker.AllocateHandle();
+			const FRecallPhysicsBodyHandle Handle = Tracker.CreateBody(*this, FMassEntityHandle(), FInstancedStruct(), FJPRPhysicsBodyParameters());
 			if (!Handle.IsValid())
 			{
 				++NumFailedSpawns;
 				return Handle;
 			}
-			CreateAndRegisterBody(Handle, Position);
 
-			const FRecallPhysicsBodyRef* Ref = Tracker.FindBodyRef(Handle);
-			if (Ref != nullptr && Ref->Body.IsValid() && World.HasBody(Ref->Body->GetBodyID()))
+			const TSharedPtr<FJPRPhysicsBody>& Body = Tracker.FindBodyRef(Handle)->Body;
+			if (Body.IsValid() && World.HasBody(Body->GetBodyID()))
 			{
-				Ref->Body->Activate();
+				World.Bodies().SetPosition(JPH::BodyID(Body->GetBodyID()), JPH::RVec3(Position.X, Position.Y, Position.Z), JPH::EActivation::DontActivate);
+				Body->Activate();
 			}
 			return Handle;
 		}
 
-		/** Mirrors URecallPhysicsSubsystem::ReleaseBody. */
-		void ReleaseBody(const FRecallPhysicsBodyHandle& Handle)
-		{
-			Tracker.ReleaseBody(*this, Handle);
-		}
+		void ReleaseBody(const FRecallPhysicsBodyHandle& Handle) { Tracker.ReleaseBody(*this, Handle); }
+		void ReleaseBodies(TConstArrayView<FRecallPhysicsBodyHandle> Handles) { Tracker.ReleaseBodies(*this, Handles); }
+		void ReleaseAll() { Tracker.ReleaseAll(*this); }
 
-		/** Mirrors URecallPhysicsSubsystem::ReleasePhysicsObjects. */
-		void ReleaseAll()
-		{
-			Tracker.ReleaseAll(*this);
-		}
-
-		/** Mirrors URecallPhysicsSubsystem::CreateFixedConstrain. Returns false if it could not be created. */
-		bool AddConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
-		{
-			const FRecallPhysicsBodyRef* Ref1 = Tracker.FindBodyRef(Handle1);
-			const FRecallPhysicsBodyRef* Ref2 = Tracker.FindBodyRef(Handle2);
-			if (Ref1 == nullptr || Ref2 == nullptr || !Ref1->Body.IsValid() || !Ref2->Body.IsValid()
-				|| !World.CreateFixedConstraint(Ref1->Body->GetBodyID(), Ref2->Body->GetBodyID()))
-			{
-				return false;
-			}
-			Tracker.AddConstrainRef(Handle1, Handle2);
-			return true;
-		}
-
-		/** Mirrors URecallPhysicsSubsystem::RemoveAllConstrains. */
-		void RemoveAllConstraints(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
-		{
-			World.RemoveFixedConstraints(Handle1.SerialNumber, Handle2.SerialNumber);
-			Tracker.RemoveConstrainRef(Handle1, Handle2);
-		}
+		/** Returns false if the constraint could not be created. */
+		bool AddConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) { return Tracker.AddConstraint(*this, Handle1, Handle2); }
+		void RemoveAllConstraints(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) { Tracker.RemoveConstraint(*this, Handle1, Handle2); }
 
 		void Step(const float DeltaTime = 1.f / 60.f)
 		{
 			World.Step(DeltaTime);
 		}
 
-		FRecallPhysicsSnapshot Save() const
+		FRecallPhysicsSnapshot Save()
 		{
 			FRecallPhysicsSnapshot Snapshot;
-			// Const-cast free: the tracker only reads, ops are ours.
-			FRecallTestPhysicsSimulation& MutableThis = const_cast<FRecallTestPhysicsSimulation&>(*this);
-			Tracker.Save(MutableThis, Snapshot);
+			Tracker.Save(*this, Snapshot);
 			return Snapshot;
 		}
 
@@ -181,28 +154,52 @@ namespace RecallTestPhysics
 			return Errors;
 		}
 
-		// ---- IRecallPhysicsBodyOps ------------------------------------------------------------------
+		// ---- IRecallPhysicsBodyOps (Jolt backend) --------------------------------------------------
 
-		virtual void CreateBody(const FRecallPhysicsBodyHandle& Handle, const FJPRPhysicsBodySnapshot& Snapshot) override
+		virtual TSharedPtr<FJPRPhysicsBody> CreateBody(const uint32 BodyID, const FInstancedStruct& Shape, const FJPRPhysicsBodyParameters& Params) override
 		{
-			// The position is irrelevant: the Jolt state restore that follows overwrites it.
-			CreateAndRegisterBody(Handle, FVector3f::ZeroVector);
+			// Always a sphere at the origin: the shape is not under test, and SpawnBody / the restored Jolt state place it.
+			TSharedPtr<FRecallTestPhysicsBody> Body = MakeShared<FRecallTestPhysicsBody>();
+			if (!Body->CreateSphere(World, BodyID, JPH::RVec3::sZero()))
+			{
+				if (NumFailedSpawns == 0)
+				{
+					FirstFailedSerial = BodyID;
+				}
+				++NumFailedSpawns;
+			}
+			return Body;
 		}
 
-		virtual void CreateConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) override
+		virtual bool CreateConstraint(const uint32 BodyID1, const uint32 BodyID2, const bool bActivate) override
 		{
-			AddConstraint(Handle1, Handle2);
+			return World.CreateFixedConstraint(BodyID1, BodyID2, bActivate);
 		}
 
-		virtual void RemoveConstraint(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2) override
+		virtual void RemoveConstraints(const uint32 BodyID1, const uint32 BodyID2) override
 		{
-			World.RemoveFixedConstraints(Handle1.SerialNumber, Handle2.SerialNumber);
+			World.RemoveFixedConstraints(BodyID1, BodyID2);
 		}
 
-		virtual void SetLayerOverride(const FRecallPhysicsBodyHandle& Handle, uint16 Layer) override {}
-		virtual void ClearLayerOverride(const FRecallPhysicsBodyHandle& Handle) override {}
-		virtual void SetMotionType(const FRecallPhysicsBodyHandle& Handle, EJPRPhysicsMotionType MotionType) override {}
-		virtual void ResetMotionType(const FRecallPhysicsBodyHandle& Handle) override {}
+		virtual void RemoveAndDestroyBodies(TConstArrayView<uint32> AddedBodyIDs, TConstArrayView<uint32> BodyIDs) override
+		{
+			World.RemoveAndDestroyBodies(AddedBodyIDs, BodyIDs);
+		}
+
+		virtual void SetBodyObjectLayer(const uint32 BodyID, const uint16 Layer) override
+		{
+			JPR::PhysicsWorld::SetBodyObjectLayer(*World.PhysicsSystem, BodyID, Layer);
+		}
+
+		virtual EJPRPhysicsMotionType GetBodyMotionType(const uint32 BodyID) const override
+		{
+			return JPR::PhysicsWorld::GetBodyMotionType(*World.PhysicsSystem, BodyID);
+		}
+
+		virtual void SetBodyMotionType(const uint32 BodyID, const EJPRPhysicsMotionType MotionType, const EJPRPhysicsActivation ActivationMode) override
+		{
+			JPR::PhysicsWorld::SetBodyMotionType(*World.PhysicsSystem, BodyID, MotionType, ActivationMode);
+		}
 
 		virtual TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override
 		{
@@ -212,25 +209,6 @@ namespace RecallTestPhysics
 		virtual bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override
 		{
 			return World.RestoreState(StateData, Bodies);
-		}
-
-	private:
-		/** Mirrors URecallPhysicsSubsystem::CreateShape_Internal: create the body, then register it whatever the outcome. */
-		void CreateAndRegisterBody(const FRecallPhysicsBodyHandle& Handle, const FVector3f& Position)
-		{
-			TSharedPtr<FRecallTestPhysicsBody> Body = MakeShared<FRecallTestPhysicsBody>();
-			if (!Body->CreateSphere(World, Handle.SerialNumber, JPH::RVec3(Position.X, Position.Y, Position.Z)))
-			{
-				if (NumFailedSpawns == 0)
-				{
-					FirstFailedSerial = Handle.SerialNumber;
-				}
-				++NumFailedSpawns;
-			}
-
-			FRecallPhysicsBodyRef Ref;
-			Ref.Body = Body;
-			Tracker.RegisterBody(Handle, MoveTemp(Ref));
 		}
 	};
 }

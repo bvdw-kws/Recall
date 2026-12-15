@@ -27,27 +27,50 @@ URecallBodyFragmentDestructor::URecallBodyFragmentDestructor()
 	ObservedOperations = EMassObservedOperationFlags::Remove;
 }
 
+struct FRecallBodyFragmentCacheManager
+{
+	TArray<FRecallPhysicsBodyHandle> HandlesToRelease;
+	
+	void ResetCache()
+	{
+		HandlesToRelease.Reset();
+	}
+};
+
 void URecallBodyFragmentDestructor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& InEntityManager)
 {
 	Super::InitializeInternal(Owner, InEntityManager);
+	
+	CacheManager = MakeShared<FRecallBodyFragmentCacheManager>();
 }
 
 void URecallBodyFragmentDestructor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FRecallPhysicsBodyFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FRecallPhysicsSensorFragment>(EMassFragmentAccess::ReadWrite);
-	EntityQuery.AddSubsystemRequirement<URecallPhysicsSubsystem>(EMassFragmentAccess::ReadWrite);
+	
+	ProcessorRequirements.AddSubsystemRequirement<URecallPhysicsSubsystem>(EMassFragmentAccess::ReadWrite);
 }
 
 void URecallBodyFragmentDestructor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_PhysicsBody_Destructor);
 
-	EntityQuery.ForEachEntityChunk(Context, [](FMassExecutionContext& Context)
+	TRACE_CPUPROFILER_EVENT_SCOPE(URecallBodyFragmentDestructor::Execute);
+	
+	check(CacheManager.IsValid());
+	CacheManager->ResetCache();
+
+	// Gather every body first and release them in one batch: per-body release paid a Jolt remove + destroy and a
+	// full constraint scan for each body, which dominated when many entities die in the same frame.
+	TArray<FRecallPhysicsBodyHandle>& HandlesToRelease = CacheManager->HandlesToRelease;
+
+	EntityQuery.ForEachEntityChunk(Context, [&HandlesToRelease](FMassExecutionContext& Context)
 	{
-		URecallPhysicsSubsystem& PhysicsSystem = Context.GetMutableSubsystemChecked<URecallPhysicsSubsystem>();
 		const TArrayView<FRecallPhysicsBodyFragment> BodyList = Context.GetMutableFragmentView<FRecallPhysicsBodyFragment>();
 		const TArrayView<FRecallPhysicsSensorFragment> SensorList = Context.GetMutableFragmentView<FRecallPhysicsSensorFragment>();
+
+		HandlesToRelease.Reserve(HandlesToRelease.Num() + Context.GetNumEntities());
 
 		for (int32 EntityIndex = 0; EntityIndex < Context.GetNumEntities(); EntityIndex++)
 		{
@@ -55,9 +78,19 @@ void URecallBodyFragmentDestructor::Execute(FMassEntityManager& EntityManager, F
 			FRecallPhysicsSensorFragment& SensorFragment = SensorList[EntityIndex];
 
 			SensorFragment.RemoveSensor(BodyFragment.BodyHandle);
-			PhysicsSystem.ReleaseBody(BodyFragment.BodyHandle);
+			if (BodyFragment.BodyHandle.IsValid())
+			{
+				HandlesToRelease.Add(BodyFragment.BodyHandle);
+			}
+			BodyFragment.BodyHandle = FRecallPhysicsBodyHandle::Invalid();
 		}
 	});
+
+	if (HandlesToRelease.Num() > 0)
+	{
+		URecallPhysicsSubsystem& PhysicsSystem = Context.GetMutableSubsystemChecked<URecallPhysicsSubsystem>();
+		PhysicsSystem.ReleaseBodies(HandlesToRelease);
+	}
 }
 
 //----------------------------------------------------------------------//

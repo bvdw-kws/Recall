@@ -133,7 +133,7 @@ void URecallPhysicsSubsystem::TickPhysics(float DeltaTime)
 	if (HasPhysicsSystem())
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(Recall_Physics_TickPhysics);
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallPhysicsSubsystem::TickPhysics Update")));
+		TRACE_CPUPROFILER_EVENT_SCOPE(URecallPhysicsSubsystem::TickPhysics_Update);
 
 		const UJPRPhysicsSettings* PhysicsSettings = GetDefault<UJPRPhysicsSettings>();
 		const float TimeDilatation = Recall::Slowmo::Utils::GetTimeDilatation(this);
@@ -307,6 +307,11 @@ TArray<FRecallPhysicsHitEvent> URecallPhysicsSubsystem::GetHitEvents(const FReca
 	return HitEvents.FindRef(Handle);
 }
 
+const TArray<FRecallPhysicsHitEvent>* URecallPhysicsSubsystem::FindHitEvents(const FRecallPhysicsBodyHandle& Handle) const
+{
+	return HitEvents.Find(Handle);
+}
+
 bool URecallPhysicsSubsystem::HasHitEvent(const FRecallPhysicsBodyHandle& Handle) const
 {
 	FScopeLock Lock(&HitEventGuard);
@@ -330,18 +335,16 @@ TWeakObjectPtr<const UJPRPhysicsLayerDataAsset> URecallPhysicsSubsystem::GetPhys
 }
 
 void URecallPhysicsSubsystem::CreateStaticShape_Internal(const FInstancedStruct& Shape,
-	const FVector& Location, const FQuat& Rotation,
-	const TSubclassOf<UJPRPhysicsObjectFactory>& FactoryClass, float Friction)
+	const FVector& Location, const FQuat& Rotation, float Friction)
 {
 	checkf(!Recall::Simulation::Utils::HasSimulationStarted(this),
 		TEXT("%hs Cannot create static body after simulation has started"), __FUNCTION__);
 
-	CreateMutableStaticShape_Internal(Shape, Location, Rotation, FactoryClass, Friction);
+	CreateMutableStaticShape_Internal(Shape, Location, Rotation, Friction);
 }
 
 FRecallPhysicsBodyHandle URecallPhysicsSubsystem::CreateMutableStaticShape_Internal(const FInstancedStruct& Shape,
-	const FVector& Location, const FQuat& Rotation,
-	const TSubclassOf<UJPRPhysicsObjectFactory>& FactoryClass, float Friction)
+	const FVector& Location, const FQuat& Rotation, float Friction)
 {
 	FJPRPhysicsBodyParameters Params;
 	Params.MotionType = EJPRPhysicsMotionType::Static;
@@ -352,28 +355,24 @@ FRecallPhysicsBodyHandle URecallPhysicsSubsystem::CreateMutableStaticShape_Inter
 		Params.Layer = PhysicsLayer->GetStaticLayerHandle();
 	}
 
-	constexpr FMassEntityHandle StaticDummyEntity;
-	const FRecallPhysicsBodyHandle Handle = Tracker.AllocateHandle();
+	FRecallPhysicsSnapshotOps Ops(*this);
+	const FRecallPhysicsBodyHandle Handle = Tracker.CreateBody(Ops, FMassEntityHandle(), Shape, Params);
 	if (!ensureMsgf(Handle.IsValid(), TEXT("%hs No free physics body ID (MaxBodies=%u)"), __FUNCTION__, GetDefault<UJPRPhysicsSettings>()->MaxBodies))
 	{
 		return Handle;
 	}
 
-	const TSharedPtr<FJPRPhysicsBody> Body = CreateBodyFromShape(Handle.SerialNumber, Shape, FactoryClass, Params);
+	const TSharedPtr<FJPRPhysicsBody>& Body = Tracker.FindBodyRef(Handle)->Body;
 	if (Body.IsValid())
 	{
 		Body->SetPositionAndRotation(Location, Rotation);
 		Body->Activate();
 	}
-
-	Tracker.RegisterBody(Handle, FRecallPhysicsBodyRef{ StaticDummyEntity, Body, Shape, Params });
-
 	return Handle;
 }
 
 void URecallPhysicsSubsystem::CreateShape_Internal(const FMassEntityHandle& Entity, const FInstancedStruct& Shape,
-	const TSubclassOf<UJPRPhysicsObjectFactory>& FactoryClass, const FJPRPhysicsBodyParameters& Params,
-	FRecallPhysicsBodyHandle& Handle)
+	const FJPRPhysicsBodyParameters& Params, FRecallPhysicsBodyHandle& Handle)
 {
 	CheckPhysicsAccess();
 	
@@ -400,18 +399,9 @@ void URecallPhysicsSubsystem::CreateShape_Internal(const FMassEntityHandle& Enti
 	
 	FScopeLock Lock(&DataGuard);
 	
-	if (!Handle.IsValid())
-	{
-		Handle = Tracker.AllocateHandle();
-		if (!ensureMsgf(Handle.IsValid(), TEXT("%hs No free physics body ID (MaxBodies=%u)"), __FUNCTION__, GetDefault<UJPRPhysicsSettings>()->MaxBodies))
-		{
-			return;
-		}
-	}
-
-	const TSharedPtr<FJPRPhysicsBody> Body = CreateBodyFromShape(Handle.SerialNumber, Shape, FactoryClass, Params);
-
-	Tracker.RegisterBody(Handle, FRecallPhysicsBodyRef{ Entity, Body, Shape, Params, bRestoreBody });
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Handle = Tracker.CreateBody(Ops, Entity, Shape, Params, bRestoreBody, Handle);
+	ensureMsgf(Handle.IsValid(), TEXT("%hs No free physics body ID (MaxBodies=%u)"), __FUNCTION__, GetDefault<UJPRPhysicsSettings>()->MaxBodies);
 }
 
 int32 URecallPhysicsSubsystem::GetNumPendingContactEvents() const
@@ -457,41 +447,27 @@ void URecallPhysicsSubsystem::CheckSimulationProcessingPhase() const
 
 void URecallPhysicsSubsystem::CreateFixedConstrain(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
 {
-	const FConstRecallPhysicsBodyView Body1 = GetBody(Handle1);
-	const FConstRecallPhysicsBodyView Body2 = GetBody(Handle2);
+	CheckPhysicsAccess();
 
-	if (!Body1.IsValid() || !Body2.IsValid())
+	FScopeLock Lock(&DataGuard);
+	FRecallPhysicsSnapshotOps Ops(*this);
+	if (!Tracker.AddConstraint(Ops, Handle1, Handle2))
 	{
 		UE_LOG(LogRecallPhysics, Warning,
-			TEXT("%hs One of the bodies to constrain is not valid"), __FUNCTION__);
-		return;
+			TEXT("%hs Failed to create a fixed constrain between Body<%u> and Body<%u>"), __FUNCTION__, Handle1.SerialNumber, Handle2.SerialNumber);
 	}
-
-	if (!CreateFixedConstraint(Body1.Pin()->GetBodyID(), Body2.Pin()->GetBodyID(), Body1.Pin()->IsEnabled() && Body2.Pin()->IsEnabled()))
-	{
-		UE_LOG(LogRecallPhysics, Warning,
-			TEXT("%hs Failed to created fixed constrain"), __FUNCTION__);
-		return;
-	}
-
-	AddConstrainRef_Internal(Handle1, Handle2);
 }
 
 void URecallPhysicsSubsystem::RemoveAllConstrains(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
 {
-	RemoveFixedConstraints(Handle1.SerialNumber, Handle2.SerialNumber);
-	RemoveConstrainRef_Internal(Handle1, Handle2);
+	CheckPhysicsAccess();
+
+	FScopeLock Lock(&DataGuard);
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Tracker.RemoveConstraint(Ops, Handle1, Handle2);
 }
 
-void URecallPhysicsSubsystem::AddConstrainRef_Internal(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
-{
-	Tracker.AddConstrainRef(Handle1, Handle2);
-}
 
-void URecallPhysicsSubsystem::RemoveConstrainRef_Internal(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2)
-{
-	Tracker.RemoveConstrainRef(Handle1, Handle2);
-}
 
 void URecallPhysicsSubsystem::ReleaseBody(FRecallPhysicsBodyHandle& Handle)
 {
@@ -502,6 +478,24 @@ void URecallPhysicsSubsystem::ReleaseBody(FRecallPhysicsBodyHandle& Handle)
 	FScopeLock Lock(&DataGuard);
 	ReleaseBody_Internal(Handle);
 	Handle = FRecallPhysicsBodyHandle::Invalid();
+}
+
+void URecallPhysicsSubsystem::ReleaseBodies(TArrayView<FRecallPhysicsBodyHandle> Handles)
+{
+	Recall::Simulation::Utils::CheckSimulationProcessingPhase(this);
+
+	if (Handles.IsEmpty()) return;
+
+	FScopeLock Lock(&DataGuard);
+	CheckPhysicsAccess();
+
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Tracker.ReleaseBodies(Ops, Handles);
+
+	for (FRecallPhysicsBodyHandle& Handle : Handles)
+	{
+		Handle = FRecallPhysicsBodyHandle::Invalid();
+	}
 }
 
 void URecallPhysicsSubsystem::ReleaseBody_Internal(const FRecallPhysicsBodyHandle& Handle, bool bCleanUp /*= false*/)
@@ -515,8 +509,12 @@ void URecallPhysicsSubsystem::ReleaseBody_Internal(const FRecallPhysicsBodyHandl
 FRecallPhysicsBodyView URecallPhysicsSubsystem::GetMutableBody(const FRecallPhysicsBodyHandle& Handle)
 {
 	CheckPhysicsAccess();
-	
+
+	// Called per entity by parallel processors: the phase check (a world subsystem lookup) is too costly for every call
+	// outside of slow-guard builds. Body creation/release keep the check unconditionally.
+#if DO_GUARD_SLOW
 	Recall::Simulation::Utils::CheckSimulationProcessingPhase(this);
+#endif // DO_GUARD_SLOW
 
 	if (Handle.IsValid())
 	{
@@ -552,99 +550,37 @@ void URecallPhysicsSubsystem::OnActorsInitialized(const FActorsInitializedParams
 void URecallPhysicsSubsystem::SetLayerOverride(const FRecallPhysicsBodyHandle& Handle, uint16 Layer)
 {
 	CheckPhysicsAccess();
-	
-	FScopeLock Lock(&DataGuard);
-	if (FRecallPhysicsBodyRef* BodyRef = Tracker.FindBodyRef(Handle))
-	{
-		if (BodyRef->LayerOverride.IsValid() && *BodyRef->LayerOverride.Get() == Layer)
-		{
-			return;
-		}
 
-		BodyRef->LayerOverride = MakeUnique<uint16>(Layer);
-		
-		if (BodyRef->Body.IsValid())
-		{
-			SetBodyObjectLayer(BodyRef->Body->GetBodyID(), Layer);
-		}
-	}
+	FScopeLock Lock(&DataGuard);
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Tracker.SetLayerOverride(Ops, Handle, Layer);
 }
 
 bool URecallPhysicsSubsystem::HasLayerOverride(const FRecallPhysicsBodyHandle& Handle) const
 {
 	FScopeLock Lock(&DataGuard);
-	if (const FRecallPhysicsBodyRef* BodyRef = Tracker.FindBodyRef(Handle))
-	{
-		return BodyRef->LayerOverride.IsValid();
-	}
-
-	return false;
+	return Tracker.HasLayerOverride(Handle);
 }
 
 void URecallPhysicsSubsystem::ClearLayerOverride(const FRecallPhysicsBodyHandle& Handle)
 {
 	CheckPhysicsAccess();
-	
+
 	FScopeLock Lock(&DataGuard);
-	if (FRecallPhysicsBodyRef* BodyRef = Tracker.FindBodyRef(Handle))
-	{
-		if (!BodyRef->LayerOverride.IsValid())
-		{
-			return;
-		}
-
-		// Reset our layer.
-		BodyRef->LayerOverride.Reset();
-
-		if (BodyRef->Body.IsValid())
-		{
-			const int32 Layer = UJPRPhysicsLayerDataAsset::GetLayerIndex(BodyRef->Params.Layer);
-			SetBodyObjectLayer(BodyRef->Body->GetBodyID(), Layer);
-		}
-	}
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Tracker.ClearLayerOverride(Ops, Handle);
 }
 
 void URecallPhysicsSubsystem::SetMotionType(const FRecallPhysicsBodyHandle& Handle, EJPRPhysicsMotionType MotionType, EJPRPhysicsActivation ActivationMode /*= EJPRPhysicsActivation::Activate*/)
 {
 	FScopeLock Lock(&DataGuard);
-	if (FRecallPhysicsBodyRef* BodyRef = Tracker.FindBodyRef(Handle))
-	{
-		if (BodyRef->Body.IsValid())
-		{
-			const uint32 BodyID = BodyRef->Body->GetBodyID();
-			// Can not edit motion type for static bodies except if they are allowed to change their motion type
-			if (GetBodyMotionType(BodyID) == EJPRPhysicsMotionType::Static && !BodyRef->Params.bAllowDynamicOrKinematic)
-			{
-				return;
-			}
-
-			if (GetBodyMotionType(BodyID) == MotionType)
-			{
-				return;
-			}
-
-			if (MotionType == BodyRef->Params.MotionType) // Default
-			{
-				BodyRef->MotionTypeOverride.Reset();
-			}
-			else
-			{
-				BodyRef->MotionTypeOverride = MakeUnique<EJPRPhysicsMotionType>(MotionType);
-			}
-
-			SetBodyMotionType(BodyID, MotionType, ActivationMode);
-		}
-	}
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Tracker.SetMotionType(Ops, Handle, MotionType, ActivationMode);
 }
 
 void URecallPhysicsSubsystem::ResetMotionType(const FRecallPhysicsBodyHandle& Handle)
 {
 	FScopeLock Lock(&DataGuard);
-	if (FRecallPhysicsBodyRef* BodyRef = Tracker.FindBodyRef(Handle))
-	{
-		if (BodyRef->MotionTypeOverride.IsValid())
-		{
-			SetMotionType(Handle, BodyRef->Params.MotionType);
-		}
-	}
+	FRecallPhysicsSnapshotOps Ops(*this);
+	Tracker.ResetMotionType(Ops, Handle);
 }

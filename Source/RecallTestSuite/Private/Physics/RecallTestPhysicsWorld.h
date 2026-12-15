@@ -9,6 +9,7 @@
 // UE headers first, then Jolt (same order as JPRPhysicsSubsystem.cpp).
 #include "CoreMinimal.h"
 #include "Physics/JPRPhysicsBody.h"
+#include "System/JPRPhysicsWorldUtils.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
@@ -16,13 +17,10 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
-#include <Jolt/Physics/Body/BodyLockMulti.h>
-#include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/Physics/StateRecorderImpl.h>
 
 namespace RecallTestPhysics
 {
@@ -161,86 +159,30 @@ namespace RecallTestPhysics
 
 		JPH::uint GetNumConstraints() const { return static_cast<JPH::uint>(PhysicsSystem->GetConstraints().size()); }
 
-		// Same as UJPRPhysicsSubsystem::CreateFixedConstraint.
-		bool CreateFixedConstraint(const uint32 BodyID1, const uint32 BodyID2) const
+		// The same code UJPRPhysicsSubsystem runs (JPR::PhysicsWorld), on this standalone physics system.
+		bool CreateFixedConstraint(const uint32 BodyID1, const uint32 BodyID2, const bool bActivate) const
 		{
-			JPH::FixedConstraintSettings Settings;
-			Settings.mAutoDetectPoint = true;
-
-			const JPH::BodyID ConstraintBodies[] = { JPH::BodyID(BodyID1), JPH::BodyID(BodyID2) };
-			JPH::BodyLockMultiWrite Lock(PhysicsSystem->GetBodyLockInterface(), ConstraintBodies, UE_ARRAY_COUNT(ConstraintBodies));
-			JPH::Body* Body1 = Lock.GetBody(0);
-			JPH::Body* Body2 = Lock.GetBody(1);
-			if (Body1 == nullptr || Body2 == nullptr)
-			{
-				return false;
-			}
-
-			JPH::TwoBodyConstraint* Constraint = Settings.Create(*Body1, *Body2);
-			if (Constraint == nullptr)
-			{
-				return false;
-			}
-			PhysicsSystem->AddConstraint(Constraint);
-			return true;
+			return JPR::PhysicsWorld::CreateFixedConstraint(*PhysicsSystem, BodyID1, BodyID2, bActivate);
 		}
 
-		// Same as UJPRPhysicsSubsystem::RemoveFixedConstraints.
 		void RemoveFixedConstraints(const uint32 BodyID1, const uint32 BodyID2) const
 		{
-			const JPH::BodyID ConstraintBodies[] = { JPH::BodyID(BodyID1), JPH::BodyID(BodyID2) };
-			const JPH::Constraints Constraints = PhysicsSystem->GetConstraints();
-			for (JPH::Constraint* Constraint : Constraints)
-			{
-				const JPH::TwoBodyConstraint* TwoBodyConstraint = static_cast<JPH::TwoBodyConstraint*>(Constraint);
-				const JPH::Body* Body1 = TwoBodyConstraint->GetBody1();
-				const JPH::Body* Body2 = TwoBodyConstraint->GetBody2();
-				if (Body1 != nullptr && Body2 != nullptr
-					&& (Body1->GetID() == ConstraintBodies[0] || Body1->GetID() == ConstraintBodies[1])
-					&& (Body2->GetID() == ConstraintBodies[0] || Body2->GetID() == ConstraintBodies[1]))
-				{
-					PhysicsSystem->RemoveConstraint(Constraint);
-				}
-			}
+			JPR::PhysicsWorld::RemoveFixedConstraints(*PhysicsSystem, BodyID1, BodyID2);
 		}
 
-		// Same as UJPRPhysicsSubsystem::SavePhysicsState / RestorePhysicsState.
+		void RemoveAndDestroyBodies(const TConstArrayView<uint32> AddedBodyIDs, const TConstArrayView<uint32> BodyIDs) const
+		{
+			JPR::PhysicsWorld::RemoveAndDestroyBodies(*PhysicsSystem, AddedBodyIDs, BodyIDs);
+		}
+
 		TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& InBodies) const
 		{
-			JPH::StateRecorderImpl State;
-			PhysicsSystem->SaveState(State, JPH::EStateRecorderState::All, nullptr);
-			for (const TSharedPtr<FJPRPhysicsBody>& Body : InBodies)
-			{
-				if (ensure(Body.IsValid()))
-				{
-					Body->SaveState(State);
-				}
-			}
-
-			TArray<uint8> Result;
-			const std::string& Data = State.GetData();
-			Result.Append(reinterpret_cast<const uint8*>(Data.data()), Data.size());
-			return Result;
+			return JPR::PhysicsWorld::SaveState(*PhysicsSystem, InBodies);
 		}
 
 		bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& InBodies) const
 		{
-			JPH::StateRecorderImpl State;
-			State.WriteBytes(StateData.GetData(), StateData.Num());
-			State.Rewind();
-			if (!PhysicsSystem->RestoreState(State, nullptr))
-			{
-				return false;
-			}
-
-			for (const TSharedPtr<FJPRPhysicsBody>& Body : InBodies)
-			{
-				if (ensure(Body.IsValid()))
-				{
-					Body->RestoreState(State);
-				}
-			}
-			return true;
+			return JPR::PhysicsWorld::RestoreState(*PhysicsSystem, StateData, InBodies);
 		}
 
 		TSharedPtr<JPH::PhysicsSystem> PhysicsSystem;

@@ -316,8 +316,9 @@ void URecallPhysicsCopyLocationProcessor::ConfigureQueries(const TSharedRef<FMas
 void URecallPhysicsCopyLocationProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_Physics_CopyLocation);
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallPhysicsCopyLocationProcessor::Execute")));
+	TRACE_CPUPROFILER_EVENT_SCOPE(URecallPhysicsCopyLocationProcessor::Execute);
 
+	// Parallel over chunks, serial inside a chunk: a nested ParallelFor per chunk only added sync points.
 	EntityQuery.ParallelForEachEntityChunk(Context, [](FMassExecutionContext& Context)
 	{
 		URecallPhysicsSubsystem& PhysicsSystem = Context.GetMutableSubsystemChecked<URecallPhysicsSubsystem>();
@@ -325,7 +326,7 @@ void URecallPhysicsCopyLocationProcessor::Execute(FMassEntityManager& EntityMana
 		const TConstArrayView<FRecallPhysicsBodyFragment> BodyList = Context.GetFragmentView<FRecallPhysicsBodyFragment>();
 		const TArrayView<FRecallTransformFragment> TransformList = Context.GetMutableFragmentView<FRecallTransformFragment>();
 
-		ParallelFor(Context.GetNumEntities(), [&](int32 EntityIndex)
+		for (int32 EntityIndex = 0; EntityIndex < Context.GetNumEntities(); EntityIndex++)
 		{
 			const FRecallPhysicsBodyFragment& BodyFragment = BodyList[EntityIndex];
 			FRecallTransformFragment& TransformFragment = TransformList[EntityIndex];
@@ -335,12 +336,12 @@ void URecallPhysicsCopyLocationProcessor::Execute(FMassEntityManager& EntityMana
 			if (!ensureMsgf(PhysicsBody.IsValid(),
 				TEXT("%hs Body does not exist."), __FUNCTION__))
 			{
-				return;
+				continue;
 			}
 
 			if (!PhysicsBody.IsEnabled())
 			{
-				return;
+				continue;
 			}
 
 			if (BodyFragment.ShouldCopyPositionAndRotation())
@@ -355,7 +356,7 @@ void URecallPhysicsCopyLocationProcessor::Execute(FMassEntityManager& EntityMana
 			{
 				PhysicsBody.GetRotation(TransformFragment.Rotation);
 			}
-		});
+		}
 	});
 		
 #if RECALL_DESYNC_LOG
