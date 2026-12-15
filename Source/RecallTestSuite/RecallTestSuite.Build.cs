@@ -27,6 +27,7 @@ public class RecallTestSuite : ModuleRules
 			"JoltPhysics",
 			"JoltPhysicsRuntime",
 			"JoltPhysicsRuntimeCore",
+			"MassCore",
 			"MassEntity",
 			"RecallPhysicsModule",
 			"RecallSimulation",

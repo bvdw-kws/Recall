@@ -5,64 +5,7 @@
 // http://www.apache.org/licenses/LICENSE-2.0
 
 
-#include "RecallEntitySnapshotTypes.h"
-
-#include "MassEntityManager.h"
-#include "Serialization/MemoryReader.h"
-#include "Serialization/MemoryWriter.h"
-
-template<typename T>
-static void WriteBitSet(T& Bitset, TArray<uint8>& Data)
-{
-	FMemoryWriter ArWriter(Data);
-	Bitset.Serialize(ArWriter);
-}
-
-template<typename T>
-static void ReadBitSet(T& Bitset, const TArray<uint8>& Data)
-{
-	FMemoryReader ArReader(Data);
-	Bitset.Serialize(ArReader);
-}
-
-void FRecallSharedFragmentValuesSnapshot::Set(const FMassEntityManager& EntityManager, const FMassArchetypeSharedFragmentValues& SharedFragmentValues)
-{
-	FMassSharedFragmentBitSet SharedFragmentBitSet;
-
-	const TMap<uint32, FSharedStruct> HashToSharedFragmentsMap = EntityManager.GetSharedFragmentValuesMap();
-
-	for (const FSharedStruct& SharedFragment : SharedFragmentValues.GetSharedFragments())
-	{
-		const uint32 Hash = EntityManager.GetSharedFragmentHashChecked(SharedFragment);
-		SharedFragmentsHashes.Add(Hash);
-	}
-
-	for (const FConstSharedStruct& ConstSharedFragment : SharedFragmentValues.GetConstSharedFragments())
-	{
-		const uint32 Hash = EntityManager.GetConstSharedFragmentHashChecked(ConstSharedFragment);
-		ConstSharedFragmentsHashes.Add(Hash);
-	}
-}
-
-FMassArchetypeSharedFragmentValues FRecallSharedFragmentValuesSnapshot::Get(const FMassEntityManager& EntityManager) const
-{
-	FMassArchetypeSharedFragmentValues SharedFragmentValues;
-
-	for (const uint32 SharedFragmentsHash : SharedFragmentsHashes)
-	{
-		const FSharedStruct& SharedFragment = EntityManager.GetSharedFragmentByHashChecked(SharedFragmentsHash);
-		SharedFragmentValues.Add(SharedFragment);
-	}
-
-	for (const uint32 ConstSharedFragmentsHash : ConstSharedFragmentsHashes)
-	{
-		const FConstSharedStruct& ConstSharedFragment = EntityManager.GetConstSharedFragmentByHashChecked(ConstSharedFragmentsHash);
-		SharedFragmentValues.Add(ConstSharedFragment);
-	}
-
-	SharedFragmentValues.Sort();
-	return SharedFragmentValues;
-}
+#include "System/Entity/Snapshot/RecallEntitySnapshotTypes.h"
 
 void FRecallArchetypeCompositionSnapshot::Set(const FMassArchetypeCompositionDescriptor& Composition)
 {
@@ -121,16 +64,4 @@ FMassArchetypeCompositionDescriptor FRecallArchetypeCompositionSnapshot::Get() c
 	}
 
 	return Composition;
-}
-
-void FRecallEntityManagerSnapshot::SetSharedFragmentsMap(const TMap<uint32, FSharedStruct>& InSharedFragmentsMap)
-{
-	SharedFragmentsMap.Empty(InSharedFragmentsMap.Num());
-
-	for (const auto& SharedFragment : InSharedFragmentsMap)
-	{
-		const UScriptStruct* Type = SharedFragment.Value.GetScriptStruct();
-		FInstancedStruct& Instance = SharedFragmentsMap.Add(SharedFragment.Key);
-		Instance.InitializeAs(Type, SharedFragment.Value.GetMemory());
-	}
 }

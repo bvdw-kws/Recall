@@ -9,10 +9,12 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "System/Interface/RecallSimulationReactSystemInterface.h"
 #include "Mass/ExternalSubsystemTraits.h"
+#include "RecallEntityTracker.h"
 #include "RecallEntityTypes.h"
 
 #include "RecallEntitySubsystem.generated.h"
 
+class FRecallMassEntityManagerOps;
 class URecallEntityComponent;
 
 struct FMassEntityConfig;
@@ -20,6 +22,8 @@ struct FMassEntityConfig;
 /*
 * Manage entities.
 * Dynamic entities are spawned at runtime, while static entities are spawned at the start of our level (from our EntityComponent).
+* The bookkeeping and the snapshot logic live in FRecallEntityTracker (testable without a world), this subsystem adds
+* what needs the world: entity components, entity templates and config assets.
 */
 UCLASS()
 class RECALLSIMULATION_API URecallEntitySubsystem : public UWorldSubsystem, public IRecallSimulationReactSystemInterface
@@ -52,8 +56,8 @@ public:
 	const FRecallControllerEntityCreationContext& PeekControllerEntityCreationContext() const;
 	FRecallControllerEntityData GetControllerEntityData(const FString& ControllerID) const;
 
-	FORCEINLINE bool IsStaticEntity(const FMassEntityHandle& Entity) const { return Entity.SerialNumber <= LastStaticEntitySerialNumber; }
-	FORCEINLINE int32 GetStaticEntityCount() const { return LastStaticEntitySerialNumber; }
+	FORCEINLINE bool IsStaticEntity(const FMassEntityHandle& Entity) const { return Tracker.IsStaticEntity(Entity); }
+	FORCEINLINE int32 GetStaticEntityCount() const { return Tracker.GetLastStaticEntitySerialNumber(); }
 	
 	// Streaming support
 	/** Get all registered entity components for streaming system access */
@@ -63,8 +67,11 @@ public:
 	FMassEntityHandle CreateStreamingEntity(const URecallEntityComponent* EntityComponent);
 
 protected:
+	// UObject implementation Begin
+	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	// UObject implementation End
+
 	// UWorldSubsystem implementation Begin
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override final;
 	virtual void Deinitialize() override final;
 	// UWorldSubsystem implementation End
 
@@ -87,11 +94,7 @@ private:
 
 protected:
 	UPROPERTY(VisibleAnywhere, Transient)
-	FRecallEntityRegistry EntityRegistry;
-	UPROPERTY(VisibleAnywhere, Transient)
 	TArray<URecallEntityComponent*> EntityComponents;
-	UPROPERTY(VisibleAnywhere, Transient)
-	int32 LastStaticEntitySerialNumber{ 0 };
 
 private:
 	UPROPERTY(Transient)
@@ -100,9 +103,13 @@ private:
 	/* Controller entity creation context, valid only while CreateControllerEntity is creating the entity. */
 	TUniquePtr<FRecallControllerEntityCreationContext> ControllerEntityCreationContext;
 
-	// Cache manager
-	TSharedPtr<struct FRecallEntityRestoreSaveCacheManager> SaveCacheManager;
-	TSharedPtr<struct FRecallEntityRestoreCacheManager> RestoreCacheManager;
+	/** Entity bookkeeping and snapshot logic. Its registry is reported to the GC in AddReferencedObjects. */
+	FRecallEntityTracker Tracker;
+
+	/** The world's entity manager seen by the tracker, created on first use. */
+	mutable TUniquePtr<FRecallMassEntityManagerOps> EntityManagerOps;
+
+	FRecallMassEntityManagerOps& GetEntityManagerOps() const;
 
 	void CreateStaticEntities_Internal();
 	bool CreateEntities_Internal(const TObjectPtr<const UMassEntityConfigAsset>& EntityConfigAsset, int32 Count, TArray<FMassEntityHandle>& OutEntities);

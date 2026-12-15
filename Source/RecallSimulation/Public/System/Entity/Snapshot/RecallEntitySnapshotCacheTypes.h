@@ -7,8 +7,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "MassArchetypeTypes.h"
 #include "Mass/EntityHandle.h"
+#include "System/Entity/RecallEntityManagerOps.h"
+#include "System/Entity/Snapshot/RecallEntitySnapshotTypes.h"
 
 // Define RECALL_ENTITY_SNAPSHOT_DEBUG_ENABLED (see RecallSimulation.Build.cs) to check that saving and restoring a
 // snapshot keeps the archetype and chunk order of the entities.
@@ -17,8 +18,6 @@
 #endif // #ifndef RECALL_ENTITY_SNAPSHOT_DEBUG_ENABLED
 
 #define WITH_RECALL_ENTITY_SNAPSHOT_DEBUG ((UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT) && RECALL_ENTITY_SNAPSHOT_DEBUG_ENABLED)
-
-struct FRecallArchetypeSnapshot;
 
 struct FRecallEntitySaveCache
 {
@@ -37,14 +36,17 @@ struct FRecallArchetypeSaveCache
 	}
 };
 
-struct FRecallEntityRestoreSaveCacheManager
+struct FRecallEntitySaveCacheManager
 {
-	TMap<FMassArchetypeHandle, FRecallArchetypeSaveCache> ArchetypeCacheMap;
-	TArray<FMassArchetypeHandle> ArchetypeHandles;
+	TArray<FRecallEntityLocation> EntityLocations;
+	TMap<FRecallArchetypeId, FRecallArchetypeSaveCache> ArchetypeCacheMap;
+	/** Archetypes in the order of the snapshot: first encountered by entity index. */
+	TArray<FRecallArchetypeId> ArchetypeIds;
 
 	void ResetCache()
 	{
-		ArchetypeHandles.Reset();
+		EntityLocations.Reset();
+		ArchetypeIds.Reset();
 
 		for (auto& ArchetypeCache : ArchetypeCacheMap)
 		{
@@ -59,7 +61,7 @@ struct FRecallEntityRestoreSaveCacheManager
 struct FRecallEntityRestoreMutableCache
 {
 	FMassEntityHandle EntityHandle;
-	FMassArchetypeHandle ArchetypeHandle;
+	FRecallArchetypeId ArchetypeId = INDEX_NONE;
 	const FRecallArchetypeSnapshot* ArchetypeSnapshot = nullptr;
 	int32 AbsoluteIndex = INDEX_NONE;
 	int32 ChunkIndex = INDEX_NONE;
@@ -71,24 +73,26 @@ struct FRecallEntityRestoreMutableCache
 */
 struct FRecallArchetypeRestoreCache
 {
-	FMassArchetypeHandle ArchetypeHandle;
+	FRecallArchetypeId ArchetypeId = INDEX_NONE;
 	const FRecallArchetypeSnapshot* ArchetypeSnapshot = nullptr;
-	FMassArchetypeCompositionDescriptor Composition;
 	int32 ArchetypeSnapshotIndex = INDEX_NONE;
 	TArray<FRecallEntityRestoreMutableCache> MutableEntities;
 	TSet<int32> ExistingEntityAbsoluteIndices;
 	TMap<int32, FMassEntityHandle> ReservedEntities;
-	TArray<FMassEntityHandle> FillEntities;
+	/** Per chunk scratch: the reserved entities to build, in snapshot order. */
+	TArray<FMassEntityHandle> EntitiesToBuild;
 };
 
 struct FRecallEntityRestoreCacheManager
 {
-	TMap<FMassArchetypeHandle, TSharedPtr<FRecallArchetypeRestoreCache>> ArchetypeRestoreMap;
+	TArray<FRecallEntityLocation> EntityLocations;
+	TMap<FRecallArchetypeId, TSharedPtr<FRecallArchetypeRestoreCache>> ArchetypeRestoreMap;
 	TArray<TSharedPtr<FRecallArchetypeRestoreCache>> ArchetypeRestoreCaches;
 	TMap<int32, FMassEntityHandle> ReservedEntities;
 
 	void ResetCache()
 	{
+		EntityLocations.Reset();
 		ArchetypeRestoreMap.Reset();
 		ArchetypeRestoreCaches.Reset();
 		ReservedEntities.Reset();

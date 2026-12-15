@@ -7,7 +7,6 @@
 
 #include "System/Entity/RecallEntitySubsystem.h"
 
-#include "Async/ParallelFor.h"
 #include "Component/RecallEntityComponent.h"
 #include "Desync/RecallDesyncLog.h"
 #include "Engine/World.h"
@@ -16,27 +15,38 @@
 #include "MassEntityView.h"
 #include "MassObserverNotificationTypes.h"
 #include "Settings/RecallSimulationSettings.h"
-#include "Snapshot/RecallEntitySnapshotCacheTypes.h"
-#include "Snapshot/RecallEntitySnapshotTypes.h"
-#include "Snapshot/RecallEntitySnapshotRestoreUtils.h"
-#include "Snapshot/RecallEntitySnapshotSaveUtils.h"
+#include "System/Entity/RecallMassEntityManagerOps.h"
+#include "System/Entity/Snapshot/RecallEntitySnapshotTypes.h"
 
 URecallEntitySubsystem::URecallEntitySubsystem()
 	: Super()
 {
 }
 
-void URecallEntitySubsystem::Initialize(FSubsystemCollectionBase& Collection)
+void URecallEntitySubsystem::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
 {
-	Super::Initialize(Collection);
+	URecallEntitySubsystem* This = CastChecked<URecallEntitySubsystem>(InThis);
+	Collector.AddPropertyReferencesWithStructARO(FRecallEntityRegistry::StaticStruct(), &This->Tracker.GetMutableRegistryForGC(), This);
 
-	SaveCacheManager = MakeShared<FRecallEntityRestoreSaveCacheManager>();
-	RestoreCacheManager = MakeShared<FRecallEntityRestoreCacheManager>();
+	Super::AddReferencedObjects(InThis, Collector);
 }
 
 void URecallEntitySubsystem::Deinitialize()
 {
+	EntityManagerOps.Reset();
+
 	Super::Deinitialize();
+}
+
+FRecallMassEntityManagerOps& URecallEntitySubsystem::GetEntityManagerOps() const
+{
+	if (!EntityManagerOps.IsValid())
+	{
+		const UWorld* World = GetWorld();
+		checkf(IsValid(World), TEXT("%hs Invalid world"), __FUNCTION__);
+		EntityManagerOps = MakeUnique<FRecallMassEntityManagerOps>(UE::Mass::Utils::GetEntityManagerChecked(*World));
+	}
+	return *EntityManagerOps;
 }
 
 void URecallEntitySubsystem::Start(const FRecallSimulationStartParams& Params)
@@ -49,15 +59,8 @@ void URecallEntitySubsystem::Reset()
 	const UWorld* World = GetWorld();
 	if (ensureMsgf(IsValid(World), TEXT("Invalid world")))
 	{
-		FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
-
-		EntityManager.DestroyAllEntities();
-		EntityManager.ResetAllSharedFragments();
-		EntityManager.SetSerialNumberGenerator(1);
+		Tracker.Reset(GetEntityManagerOps());
 	}
-
-	EntityRegistry = FRecallEntityRegistry();
-	LastStaticEntitySerialNumber = 0;
 }
 
 void URecallEntitySubsystem::Save(const FRecallSnapshotContext& Context, FInstancedStruct& OutSnapshot)
@@ -74,23 +77,7 @@ void URecallEntitySubsystem::Save(const FRecallSnapshotContext& Context, FInstan
 	
 	OutSnapshot.InitializeAs<FRecallEntityManagerSnapshot>();
 
-	FRecallEntityManagerSnapshot& NewSnapshot = OutSnapshot.GetMutable<FRecallEntityManagerSnapshot>();
-
-	{		
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Save EntityRegistry")));
-		NewSnapshot.EntityRegistry = EntityRegistry;
-	}
-	
-	check(SaveCacheManager.IsValid());
-	SaveCacheManager->ResetCache();
-
-	TMap<FMassArchetypeHandle, FRecallArchetypeSaveCache>& ArchetypeCacheMap = SaveCacheManager->ArchetypeCacheMap;
-	TArray<FMassArchetypeHandle>& ArchetypeHandlesCache = SaveCacheManager->ArchetypeHandles;
-	
-	const FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
-
-	Recall::EntitySnapshot::Save::Utils::SaveEntityManager(EntityManager, LastStaticEntitySerialNumber,
-		NewSnapshot, ArchetypeCacheMap, ArchetypeHandlesCache);
+	Tracker.Save(GetEntityManagerOps(), OutSnapshot.GetMutable<FRecallEntityManagerSnapshot>());
 }
 
 void URecallEntitySubsystem::PreRestore(const FRecallSnapshotContext& Context, const FInstancedStruct& InSnapshot)
@@ -131,18 +118,7 @@ void URecallEntitySubsystem::Restore(const FRecallSnapshotContext& Context, cons
 		return;
 	}
 
-	check(RestoreCacheManager.IsValid());
-	RestoreCacheManager->ResetCache();
-
-	FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
-
-	Recall::EntitySnapshot::Restore::Utils::RestoreEntityManager(EntityManager, *InData, LastStaticEntitySerialNumber,
-		RestoreCacheManager->ReservedEntities, RestoreCacheManager->ArchetypeRestoreMap, RestoreCacheManager->ArchetypeRestoreCaches);
-
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE_STR(*FString::Printf(TEXT("URecallEntitySubsystem::Restore EntityRegistry")));
-		EntityRegistry = InData->EntityRegistry;
-	}
+	Tracker.Restore(GetEntityManagerOps(), *InData);
 }
 
 void URecallEntitySubsystem::RegisterEntityComponent(URecallEntityComponent* EntityComponent)
@@ -163,13 +139,8 @@ void URecallEntitySubsystem::CreateStaticEntities_Internal()
 		return;
 	}
 
-	const FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
+	Tracker.BeginStaticEntities(GetEntityManagerOps());
 
-	// Entities created beforehand are considered as static by default
-	LastStaticEntitySerialNumber = EntityManager.GetSerialNumberGenerator() - 1;
-	checkf(LastStaticEntitySerialNumber == 0,
-		TEXT("%hs Static entities should be created first."), __FUNCTION__);
-	
 	TArray<URecallEntityComponent*> OrderedEntityComponent = EntityComponents;
 	OrderedEntityComponent.StableSort([](const URecallEntityComponent& lEntityComponent, const URecallEntityComponent& rEntityComponent)
 	{
@@ -208,17 +179,14 @@ void URecallEntitySubsystem::CreateStaticEntities_Internal()
 			continue;
 		}
 		
-		if (!bMutable)
-		{
-			LastStaticEntitySerialNumber++;
-		}
+		const int32 StaticEntitySerialNumber = bMutable ? INDEX_NONE : Tracker.AddStaticEntity();
 
 		const FMassEntityHandle CreatedEntity = BuildEntityFromComponent(EntityComponent);
 
 #if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 		if (!bMutable && CreatedEntity.IsValid())
 		{
-			checkf(LastStaticEntitySerialNumber == CreatedEntity.SerialNumber,
+			checkf(StaticEntitySerialNumber == CreatedEntity.SerialNumber,
 				TEXT("%hs Static entities should be properly registered"), __FUNCTION__);
 		}
 #endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
@@ -234,7 +202,7 @@ bool URecallEntitySubsystem::CreateEntities_Internal(const TObjectPtr<const UMas
 {
 	if (IsValid(EntityConfigAsset))
 	{
-		EntityRegistry.BuiltEntityConfigs.AddUnique(FSoftObjectPath(EntityConfigAsset));
+		Tracker.AddBuiltEntityConfig(FSoftObjectPath(EntityConfigAsset));
 		EntityConfigAssetCache.Add(EntityConfigAsset);
 		CreateEntities_Internal(EntityConfigAsset->GetConfig(), Count, OutEntities);
 		return true;
@@ -266,10 +234,9 @@ void URecallEntitySubsystem::CreateControllerEntity(const TObjectPtr<const UMass
 	ControllerEntityCreationContext.Reset();
 
 #if RECALL_DESYNC_LOG
-	const FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
-	const FMassArchetypeHandle ArchetypeHandle = EntityManager.GetArchetypeForEntity(OutEntity);
-	int32 AbsoluteIndex, ChunkIndex;
-	EntityManager.GetArchetypeInternalIndexForEntity(OutEntity, ArchetypeHandle, AbsoluteIndex, ChunkIndex);
+	const FRecallMassEntityManagerOps& Ops = GetEntityManagerOps();
+	int32 AbsoluteIndex = INDEX_NONE, ChunkIndex = INDEX_NONE;
+	Ops.GetEntityIndexInArchetype(OutEntity, Ops.FindEntityArchetype(OutEntity), AbsoluteIndex, ChunkIndex);
 	RECALL_DESYNC_LOG_STR(World, ControllerEntityCreated,
 		FString::Printf(TEXT("ControllerID: %s, Entity: %s, AbsoluteIndex: %d, ChunkIndex: %d"),
 			*InParams.OwnerControllerId, *OutEntity.DebugGetDescription(), AbsoluteIndex, ChunkIndex));
@@ -284,133 +251,57 @@ void URecallEntitySubsystem::CreateEntities_Internal(const FMassEntityConfig& En
 		const FMassEntityTemplate& EntityTemplate = EntityConfig.GetOrCreateEntityTemplate(*World);
 		if (EntityTemplate.IsValid())
 		{
-			FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
-			const TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager.BatchCreateEntities(EntityTemplate.GetArchetype(), EntityTemplate.GetSharedFragmentValues(), Count, OutEntities);
-
-			const TConstArrayView<FInstancedStruct> FragmentInstances = EntityTemplate.GetInitialFragmentValues();
-			for (const FMassArchetypeEntityCollection& EntityCollection : CreationContext->GetEntityCollections(EntityManager))
-			{
-				EntityManager.BatchSetEntityFragmentValues(EntityCollection, FragmentInstances);
-			}
+			GetEntityManagerOps().CreateEntities(EntityTemplate, Count, OutEntities);
 		}
 	}
 }
 
 FRecallControllerEntityData URecallEntitySubsystem::GetControllerEntityData(const FString& ControllerID) const
 {
-	const FRecallControllerEntityEntry* ControllerEntryPtr = EntityRegistry.ControllerEntries.FindByPredicate([&ControllerID](const FRecallControllerEntityEntry& ControllerEntry)
-		{
-			return ControllerEntry.ControllerID == ControllerID;
-		});
-
-	checkf(ControllerEntryPtr != nullptr, TEXT("Controller should exist"));
-
 	const UWorld* World = GetWorld();
 	checkf(IsValid(World), TEXT("Invalid world"));
 
-	FRecallControllerEntityData EntityData;
-	EntityData.EntityConfig = ControllerEntryPtr->EntityConfig;
-
-	const FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
-	EntityManager.GetEntityData(ControllerEntryPtr->EntityHandle, EntityData.FragmentInstanceList);
-
-	return EntityData;
+	return Tracker.GetControllerEntityData(GetEntityManagerOps(), ControllerID);
 }
 
 bool URecallEntitySubsystem::FindOwnerControllerId(const FMassEntityHandle& Entity, FString& OutControllerID) const
 {
-	const FRecallControllerEntityEntry* ControllerEntryPtr = EntityRegistry.ControllerEntries.FindByPredicate([&Entity](const FRecallControllerEntityEntry& ControllerEntry)
-		{
-			return ControllerEntry.EntityHandle == Entity;
-		});
-
-	if (ControllerEntryPtr != nullptr)
-	{
-		OutControllerID = ControllerEntryPtr->ControllerID;
-		return true;
-	}
-
-	return false;
+	return Tracker.FindOwnerControllerId(Entity, OutControllerID);
 }
 
 bool URecallEntitySubsystem::FindControllerOwnedEntity(const FString& ControllerID, FMassEntityHandle& OutEntity) const
 {
-	const FRecallControllerEntityEntry* ControllerEntryPtr = EntityRegistry.ControllerEntries.FindByPredicate([&ControllerID](const FRecallControllerEntityEntry& ControllerEntry)
-		{
-			return ControllerEntry.ControllerID == ControllerID;
-		});
-
-	if (ControllerEntryPtr != nullptr)
-	{
-		OutEntity = ControllerEntryPtr->EntityHandle;
-		return true;
-	}
-
-	return false;
+	return Tracker.FindControllerOwnedEntity(ControllerID, OutEntity);
 }
 
 void URecallEntitySubsystem::RegisterControllerEntity(const FString& ControllerID, const FMassEntityHandle& Entity, const TObjectPtr<const UMassEntityConfigAsset>& EntityConfigAsset)
 {
-	if (ensureAlwaysMsgf(!ControllerID.IsEmpty(), TEXT("ControllerID should be valid")) &&
-		ensureAlwaysMsgf(!HasControllerOwnedEntity(ControllerID),
-			TEXT("%hs We already have an entity registered for Controller: %s"), __FUNCTION__, *ControllerID))
-	{
-		EntityRegistry.ControllerEntries.Add(FRecallControllerEntityEntry{ ControllerID, Entity, EntityConfigAsset });
-	}
+	Tracker.RegisterControllerEntity(ControllerID, Entity, EntityConfigAsset);
 }
 
 void URecallEntitySubsystem::UnregisterControllerEntity(const FString& ControllerID)
 {
-	for (int32 ControllerIndex = EntityRegistry.ControllerEntries.Num() - 1; ControllerIndex >= 0; ControllerIndex--)
-	{
-		const FRecallControllerEntityEntry& ControllerEntry = EntityRegistry.ControllerEntries[ControllerIndex];
-
-		if (ControllerEntry.ControllerID == ControllerID)
-		{
-			EntityRegistry.ControllerEntries.RemoveAt(ControllerIndex);
-		}
-	}
+	Tracker.UnregisterControllerEntity(ControllerID);
 }
 
 bool URecallEntitySubsystem::HasControllerOwnedEntity(const FString& ControllerID) const
 {
-	return EntityRegistry.ControllerEntries.ContainsByPredicate([&ControllerID](const FRecallControllerEntityEntry& Entry) { return Entry.ControllerID == ControllerID; });
+	return Tracker.HasControllerOwnedEntity(ControllerID);
 }
 
 TArray<FString> URecallEntitySubsystem::GetControllerIDs() const
 {
-	TArray<FString> ControllerIDs;
-	ControllerIDs.Reserve(EntityRegistry.ControllerEntries.Num());
-
-	Algo::Transform(EntityRegistry.ControllerEntries, ControllerIDs,
-		[](const FRecallControllerEntityEntry& Entry) { return Entry.ControllerID; });
-
-	ControllerIDs.Sort();
-
-	return ControllerIDs;
+	return Tracker.GetControllerIDs();
 }
 
 TArray<FMassEntityHandle> URecallEntitySubsystem::GetControllerEntities() const
 {
-	const TArray<FString> ControllerIDs = GetControllerIDs();
-	
-	TArray<FMassEntityHandle> ControllerEntities;
-	ControllerEntities.Reserve(ControllerIDs.Num());
-	
-	Algo::Transform(ControllerIDs, ControllerEntities,
-		[this](const FString& ControllerID)
-	{
-		FMassEntityHandle ControllerEntity;
-		FindControllerOwnedEntity(ControllerID, ControllerEntity);
-		return ControllerEntity;
-	});
-
-	return ControllerEntities;
+	return Tracker.GetControllerEntities();
 }
 
 int32 URecallEntitySubsystem::GetControllerCount() const
 {
-	return EntityRegistry.ControllerEntries.Num();
+	return Tracker.GetControllerCount();
 }
 
 const FRecallControllerEntityCreationContext& URecallEntitySubsystem::PeekControllerEntityCreationContext() const

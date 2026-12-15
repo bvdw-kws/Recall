@@ -12,8 +12,6 @@
 
 #include "RecallEntitySnapshotTypes.generated.h"
 
-struct FMassEntityManager;
-
 /*
 * Snapshot of an entity
 */
@@ -45,9 +43,6 @@ struct FRecallSharedFragmentValuesSnapshot
 
 	UPROPERTY(VisibleAnywhere)
 	TArray<uint32> SharedFragmentsHashes;
-
-	void Set(const FMassEntityManager& EntityManager, const FMassArchetypeSharedFragmentValues& SharedFragmentValues);
-	FMassArchetypeSharedFragmentValues Get(const FMassEntityManager& EntityManager) const;
 };
 
 USTRUCT()
@@ -63,7 +58,7 @@ struct FRecallChunkSnapshot
 };
 
 USTRUCT()
-struct FRecallArchetypeCompositionSnapshot
+struct RECALLSIMULATION_API FRecallArchetypeCompositionSnapshot
 {
 	GENERATED_BODY()
 
@@ -128,7 +123,4 @@ struct FRecallEntityManagerSnapshot
 
 	UPROPERTY(VisibleAnywhere)
 	int32 LastEntityIndex{ INDEX_NONE };
-
-public:
-	void SetSharedFragmentsMap(const TMap<uint32, FSharedStruct>& InSharedFragmentsMap);
 };
