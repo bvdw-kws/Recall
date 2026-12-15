@@ -97,6 +97,30 @@ FGameplayTagContainer FRecallGameplayTagCountMap::GetTags() const
 
 bool FRecallGameplayTagCountMap::HasTag(const FGameplayTag& Tag) const
 {
+	if (!Tag.IsValid())
+	{
+		return false;
+	}
+
+	if (HasTagExact(Tag))
+	{
+		return true;
+	}
+
+	// Only a few tags per entity: cheaper than keeping the parent tags in the map
+	for (const TPair<FGameplayTag, int32>& GameplayTagCount : GameplayTagCountMap)
+	{
+		if (GameplayTagCount.Value > 0 && GameplayTagCount.Key.MatchesTag(Tag))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool FRecallGameplayTagCountMap::HasTagExact(const FGameplayTag& Tag) const
+{
 	return GetTagCount(Tag) > 0;
 }
 
@@ -111,7 +135,7 @@ bool FRecallGameplayTagCountMap::HasAllMatchingGameplayTags(const FGameplayTagCo
 	bool AllMatch = true;
 	for (const FGameplayTag& Tag : TagContainer)
 	{
-		if (GameplayTagCountMap.FindRef(Tag) <= 0)
+		if (!HasTag(Tag))
 		{
 			AllMatch = false;
 			break;
@@ -130,7 +154,7 @@ bool FRecallGameplayTagCountMap::HasAnyMatchingGameplayTags(const FGameplayTagCo
 	bool AnyMatch = false;
 	for (const FGameplayTag& Tag : TagContainer)
 	{
-		if (GameplayTagCountMap.FindRef(Tag) > 0)
+		if (HasTag(Tag))
 		{
 			AnyMatch = true;
 			break;

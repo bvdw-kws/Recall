@@ -32,10 +32,19 @@ public:
 	
 	FGameplayTagContainer GetTags() const;
 	
+	/**
+	 * Whether the map has this tag or one of its children, like FGameplayTagContainer::HasTag.
+	 * For example a mouse tagged "Character.Mouse.Golden" has "Character.Mouse".
+	 */
 	bool HasTag(const FGameplayTag& Tag) const;
+
+	/** Whether the map has exactly this tag, its children do not count. */
+	bool HasTagExact(const FGameplayTag& Tag) const;
 	
+	/** Whether the map has all the tags of the container, or their children. True for an empty container. */
 	bool HasAllMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const;
 	
+	/** Whether the map has any tag of the container, or one of their children. False for an empty container. */
 	bool HasAnyMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const;
 
 	const TMap<FGameplayTag, int32>& GetGameplayTagCountMap() const;
