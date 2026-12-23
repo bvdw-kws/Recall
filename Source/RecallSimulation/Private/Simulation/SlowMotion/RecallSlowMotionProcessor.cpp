@@ -8,6 +8,7 @@
 #include "RecallSlowMotionProcessor.h"
 
 #include "MassExecutionContext.h"
+#include "Simulation/Player/RecallPlayerProcessorGroupTypes.h"
 #include "System/Slowmo/RecallSlowMotionSubsystem.h"
 
 //----------------------------------------------------------------------//
@@ -19,6 +20,7 @@ URecallSlowMotionProcessor::URecallSlowMotionProcessor()
 
 	// Update time dilatation at the start of the frame
 	ProcessingPhase = EMassProcessingPhase::PrePhysics;
+	ExecutionOrder.ExecuteBefore.Add(Recall::Player::ProcessorGroupNames::Input);
 }
 
 void URecallSlowMotionProcessor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& InEntityManager)

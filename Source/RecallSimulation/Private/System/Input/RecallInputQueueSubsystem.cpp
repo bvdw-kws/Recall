@@ -176,8 +176,20 @@ bool URecallInputQueueSubsystem::HasFrameInput(uint32 Frame, const FString& Play
 
 bool URecallInputQueueSubsystem::GetFrameInput(const FString& PlayerId, FRecallInput& OutInput, bool bAllowNone /*= true*/) const
 {
+	if (bAllowNone)
+	{
+		FScopeLock Lock(&DataGuard);
+
+		if (GetInputQueue().FindPlayerEntry(PlayerId) == nullptr)
+		{
+			return false;
+		}
+	}
+
+	// Always predict a missing input like the rollback comparator does. Skipping the frame instead would never be
+	// corrected when the input received later is the predicted one, since this doesn't trigger a rollback.
 	const uint32 Frame = Recall::Simulation::Utils::GetFrame(GetWorld());
-	return GetFrameInput(Frame, PlayerId, OutInput, bAllowNone);
+	return GetFrameInput(Frame, PlayerId, OutInput, false);
 }
 
 TArray<FRecallPlayerInput> URecallInputQueueSubsystem::GetFramePlayerInputs(uint32 Frame, const TArray<FString>& PlayerIds, bool bAllowNone /*= true*/) const
@@ -207,24 +219,10 @@ bool URecallInputQueueSubsystem::GetFrameInput(uint32 Frame, const FString& Play
 	
 		if (const FRecallInputQueuePlayerEntry* PlayerEntry = GetInputQueue().FindPlayerEntry(PlayerId))
 		{
-			const TArray<FRecallInputQueueItemEntry>& Items = PlayerEntry->Queue.GetItems();
-
-			for (int32 ControlIndex = Items.Num() - 1; ControlIndex >= 0; ControlIndex--)
+			const FRecallInputQueueArray& Queue = PlayerEntry->Queue;
+			if (bAllowNone ? Queue.FindInput(Frame, OutInput) : Queue.FindInputOrPrevious(Frame, OutInput))
 			{
-				if (Items[ControlIndex].IsDuringFrame(Frame))
-				{
-					OutInput = Items[ControlIndex].Input;
-					return true;
-				}
-				else if (Items[ControlIndex].IsBeforeFrame(Frame))
-				{
-					if (!bAllowNone)
-					{
-						OutInput = Items[ControlIndex].Input;
-						return true;
-					}
-					break;
-				}
+				return true;
 			}
 		}
 	}

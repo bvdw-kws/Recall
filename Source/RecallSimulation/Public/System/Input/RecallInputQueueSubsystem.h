@@ -32,6 +32,10 @@ class RECALLSIMULATION_API URecallInputQueueSubsystem :
 	GENERATED_BODY()
 
 public:
+	/**
+	 * Input of a player for the current simulation frame, predicted from the previous one if it is not received yet.
+	 * @param bAllowNone If true, returns false for a controller without any input queue (bots). If false, uses an empty input.
+	 */
 	bool GetFrameInput(const FString& PlayerId, FRecallInput& OutInput, bool bAllowNone = true) const;
 	TArray<FRecallPlayerInput> GetFramePlayerInputs(uint32 Frame, const TArray<FString>& PlayerIds, bool bAllowNone = true) const;
 

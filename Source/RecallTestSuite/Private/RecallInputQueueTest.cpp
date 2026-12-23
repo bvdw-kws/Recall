@@ -48,4 +48,36 @@ bool FRecallInputQueueFindInputTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallInputQueueFindInputOrPreviousTest, "Recall.Input.QueueFindInputOrPrevious",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallInputQueueFindInputOrPreviousTest::RunTest(const FString& Parameters)
+{
+	FRecallInput First;
+	First.InputCommand = 1;
+	FRecallInput Second;
+	Second.InputCommand = 2;
+
+	// Frames 10 and 11 then 15, without the frames 12 to 14
+	FRecallInputQueueArray Queue;
+	Queue.PushFrameInput(FRecallFrameInput(10, First));
+	Queue.PushFrameInput(FRecallFrameInput(11, First));
+	Queue.PushFrameInput(FRecallFrameInput(15, Second));
+
+	FRecallInput Input;
+	TestFalse(TEXT("Nothing before the first input"), Queue.FindInputOrPrevious(9, Input));
+	for (uint32 Frame = 10; Frame < 20; Frame++)
+	{
+		TestTrue(FString::Printf(TEXT("Frame %d found"), Frame), Queue.FindInputOrPrevious(Frame, Input));
+		TestTrue(FString::Printf(TEXT("Frame %d input"), Frame), Input == (Frame < 15 ? First : Second));
+	}
+
+	// Receiving the predicted input late must not change the result, the rollback comparator doesn't see any difference
+	Queue.PushFrameInput(FRecallFrameInput(12, First));
+	TestTrue(TEXT("Late frame found"), Queue.FindInputOrPrevious(12, Input));
+	TestTrue(TEXT("Late frame input"), Input == First);
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

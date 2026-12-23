@@ -185,6 +185,9 @@ public:
 
 	bool FindInput(uint32 Frame, FRecallInput& OutInput) const;
 
+	/** Input of the frame, or the last one before it while the input of the frame is not received yet. */
+	bool FindInputOrPrevious(uint32 Frame, FRecallInput& OutInput) const;
+
 	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParms);
 
 	bool operator!=(const FRecallInputQueueArray& Other) const;

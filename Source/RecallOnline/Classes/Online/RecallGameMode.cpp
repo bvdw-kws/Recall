@@ -463,7 +463,8 @@ void ARecallGameMode::AssignPlayerId(AController& Controller)
 	}
 	else
 	{
-		UE_LOG(LogRecallPlayer, Warning,
+		// The player is initialized more than once during a seamless travel, it keeps its id
+		UE_LOG(LogRecallPlayer, Verbose,
 			TEXT("%hs PlayerId was already assigned"), __FUNCTION__);
 	}
 }

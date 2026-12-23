@@ -196,8 +196,13 @@ void URecallJoinGameComponent::LeaveGame(AController& Controller)
 	{
 		PlayerController->PawnLeavingGame();
 	}
-	
-	Controller.Reset();
+
+	// It would spawn a spectator pawn, which is not possible while the world is closing
+	const UWorld* World = GetWorld();
+	if (IsValid(World) && !World->bIsTearingDown)
+	{
+		Controller.Reset();
+	}
 #endif // WITH_SERVER_CODE
 }
 

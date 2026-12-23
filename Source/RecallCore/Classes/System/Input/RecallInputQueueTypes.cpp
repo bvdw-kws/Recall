@@ -245,6 +245,22 @@ bool FRecallInputQueueArray::FindInput(uint32 Frame, FRecallInput& OutInput) con
 	return false;
 }
 
+bool FRecallInputQueueArray::FindInputOrPrevious(uint32 Frame, FRecallInput& OutInput) const
+{
+	for (int32 ItemIndex = Items.Num() - 1; ItemIndex >= 0; ItemIndex--)
+	{
+		// The items are sorted by frame
+		const FRecallInputQueueItemEntry& Item = Items[ItemIndex];
+		if (!Item.IsAfterFrame(Frame))
+		{
+			OutInput = Item.Input;
+			return true;
+		}
+	}
+
+	return false;
+}
+
 void FRecallInputQueueArray::RemoveAllAfterFrame(uint32 Frame)
 {
 	bool bDirty = false;

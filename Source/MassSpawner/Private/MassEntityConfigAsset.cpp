@@ -169,6 +169,10 @@ void FMassEntityConfig::GetCombinedTraitsInternal(TArray<UMassEntityTraitBase*>&
 		}
 	}
 
+	//@ BASTIEN ADD
+	const int32 ParentTraitCount = OutTraits.Num();
+	//@ BASTIEN END
+
 	for (UMassEntityTraitBase* Trait : Traits)
 	{
 		if (!Trait)
@@ -185,8 +189,19 @@ void FMassEntityConfig::GetCombinedTraitsInternal(TArray<UMassEntityTraitBase*>&
 
 		if (Index != INDEX_NONE)
 		{
-			UE_LOGF(LogMassSpawner, Warning, "%ls: Overriding %ls trait with another instance"
-				, *GetNameSafe(ConfigOwner), *Trait->GetName());
+			//@ BASTIEN ADD
+			// Overriding a trait of the parent is expected, only a trait added twice to the same config is a mistake.
+			if (Index < ParentTraitCount)
+			{
+				UE_LOGF(LogMassSpawner, Verbose, "%ls: Overriding %ls trait of the parent config"
+					, *GetNameSafe(ConfigOwner), *Trait->GetName());
+			}
+			else
+			{
+				UE_LOGF(LogMassSpawner, Warning, "%ls: Overriding %ls trait with another instance"
+					, *GetNameSafe(ConfigOwner), *Trait->GetName());
+			}
+			//@ BASTIEN END
 			if (BuildContext)
 			{
 				BuildContext->RegisterOverriddenTrait(Trait);

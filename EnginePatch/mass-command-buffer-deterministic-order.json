@@ -1,0 +1,136 @@
+{
+  "patchId": "mass-command-buffer-deterministic-order",
+  "description": "Run the deferred commands in a predictable order (Recall): graph order between the processors of a phase instead of the order their tasks finish, then push order inside a buffer instead of the command type index, which depends on the first use of every type in the process",
+  "plugin": "Recall",
+  "versions": [
+    {
+      "engineVersions": [
+        "5.8"
+      ],
+      "files": [
+        {
+          "file": "Runtime/MassEntity/Private/MassProcessor.cpp",
+          "operations": [
+            {
+              "id": "declare-node-command-buffers",
+              "line": 512,
+              "remove": [],
+              "add": [
+                "\t// Processors running in parallel finish in any order: give each its own buffer, appended in graph order when all are done.",
+                "\tconst TSharedPtr<FMassCommandBuffer> MainCommandBuffer = ExecutionContext.GetSharedDeferredCommandBuffer();",
+                "\tTArray<TSharedPtr<FMassCommandBuffer>> NodeCommandBuffers;",
+                "\tNodeCommandBuffers.Reserve(FlatProcessingGraph.Num());",
+                ""
+              ]
+            },
+            {
+              "id": "dispatch-with-node-command-buffer",
+              "line": 535,
+              "remove": [],
+              "add": [
+                "\t\t\t\tExecutionContext.SetDeferredCommandBuffer(NodeCommandBuffers.Add_GetRef(MakeShared<FMassCommandBuffer>()));"
+              ]
+            },
+            {
+              "id": "append-command-buffers-in-graph-order",
+              "line": 587,
+              "remove": [
+                "\tFGraphEventRef CompletionEvent = FFunctionGraphTask::CreateAndDispatchWhenReady([this](){}"
+              ],
+              "add": [
+                "\tExecutionContext.SetDeferredCommandBuffer(MainCommandBuffer);",
+                "",
+                "\tFGraphEventRef CompletionEvent = FFunctionGraphTask::CreateAndDispatchWhenReady([MainCommandBuffer, NodeCommandBuffers = MoveTemp(NodeCommandBuffers)]()",
+                "\t\t{",
+                "\t\t\tfor (const TSharedPtr<FMassCommandBuffer>& NodeCommandBuffer : NodeCommandBuffers)",
+                "\t\t\t{",
+                "\t\t\t\tMainCommandBuffer->MoveAppend(*NodeCommandBuffer);",
+                "\t\t\t}",
+                "\t\t}"
+              ]
+            }
+          ]
+        },
+        {
+          "file": "Runtime/MassEntity/Private/MassCommandBuffer.cpp",
+          "operations": [
+            {
+              "id": "flush-in-push-order",
+              "line": 158,
+              "remove": [
+                "\tfor (int32 i = 0; i < OwnedCommandsCount; ++i)"
+              ],
+              "add": [
+                "\tfor (const int32 i : PushedCommandIndices)"
+              ]
+            },
+            {
+              "id": "reset-push-order-after-flush",
+              "line": 221,
+              "remove": [],
+              "add": [
+                "\tPushedCommandIndices.Reset();"
+              ]
+            },
+            {
+              "id": "reset-push-order-in-clean-up",
+              "line": 230,
+              "remove": [],
+              "add": [
+                "\tPushedCommandIndices.Reset();"
+              ]
+            },
+            {
+              "id": "append-in-push-order",
+              "line": 246,
+              "remove": [
+                "\t\tAppendedCommandInstances.Append(MoveTemp(Other.CommandInstances));"
+              ],
+              "add": [
+                "\t\tfor (const int32 CommandIndex : Other.PushedCommandIndices)",
+                "\t\t{",
+                "\t\t\tAppendedCommandInstances.Add(MoveTemp(Other.CommandInstances[CommandIndex]));",
+                "\t\t}",
+                "\t\tOther.CommandInstances.Reset();",
+                "\t\tOther.PushedCommandIndices.Reset();"
+              ]
+            }
+          ]
+        },
+        {
+          "file": "Runtime/MassEntity/Public/MassCommandBuffer.h",
+          "operations": [
+            {
+              "id": "record-reused-command",
+              "line": 420,
+              "remove": [],
+              "add": [
+                "\t\t\tif (CommandInstances[Index]->HasWork() == false)",
+                "\t\t\t{",
+                "\t\t\t\tPushedCommandIndices.AddUnique(Index);",
+                "\t\t\t}"
+              ]
+            },
+            {
+              "id": "record-new-command",
+              "line": 423,
+              "remove": [],
+              "add": [
+                "\t\tPushedCommandIndices.AddUnique(Index);"
+              ]
+            },
+            {
+              "id": "push-order-member",
+              "line": 442,
+              "remove": [],
+              "add": [
+                "\t/** Indices in CommandInstances of the commands with work, in the order they were first pushed */",
+                "\tTArray<int32> PushedCommandIndices;"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
