@@ -17,6 +17,7 @@
 #include "Engine/World.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "InputAction.h"
 #include "InputMappingContext.h"
 #include "RecallGameState_InGame.h"
 #include "Kismet/GameplayStatics.h"
@@ -92,6 +93,10 @@ void ARecallPlayerController::Tick(float DeltaSeconds)
 				}
 			}
 
+#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+			TickDebugRandomInput();
+#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+
 			PushInput(CurrentInput);
 
 			// Reset options after pushing them
@@ -121,8 +126,13 @@ bool ARecallPlayerController::DeprojectMouseToHorizontalPlane(double PlaneZ, FVe
 		return false;
 	}
 
+	return DeprojectScreenToHorizontalPlane(FVector2D(MouseX, MouseY), PlaneZ, OutWorldPosition);
+}
+
+bool ARecallPlayerController::DeprojectScreenToHorizontalPlane(const FVector2D& ScreenPosition, double PlaneZ, FVector& OutWorldPosition) const
+{
 	FVector RayOrigin = FVector::ZeroVector, RayDirection = FVector::ZeroVector;
-	if (!DeprojectScreenPositionToWorld(MouseX, MouseY, RayOrigin, RayDirection))
+	if (!DeprojectScreenPositionToWorld(ScreenPosition.X, ScreenPosition.Y, RayOrigin, RayDirection))
 	{
 		return false;
 	}
@@ -459,6 +469,81 @@ void ARecallPlayerController::ClearCurrentInput()
 {
 	CurrentInput = FRecallInput();
 }
+
+#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+void ARecallPlayerController::SetDebugRandomInputEnabled(bool bEnabled)
+{
+	if (bDebugRandomInput == bEnabled)
+	{
+		return;
+	}
+
+	bDebugRandomInput = bEnabled;
+	DebugRandomInputStream.GenerateNewSeed();
+
+	// Don't keep holding the last random input, or the input held before.
+	ClearCurrentInput();
+
+	UE_LOG(LogRecallInput, Log, TEXT("%hs %s: random input %s"), __FUNCTION__, *GetName(),
+		bEnabled ? TEXT("enabled") : TEXT("disabled"));
+}
+
+void ARecallPlayerController::TickDebugRandomInput()
+{
+	// Hold the same input from time to time, like a real player would.
+	constexpr float ChangeProbability = 0.9f;
+	if (!bDebugRandomInput || DebugRandomInputStream.FRand() > ChangeProbability)
+	{
+		return;
+	}
+
+	const auto RandomAxis = [this]()
+	{
+		return FVector2D(DebugRandomInputStream.FRandRange(-1.0f, 1.0f), DebugRandomInputStream.FRandRange(-1.0f, 1.0f));
+	};
+
+	const FVector2D LeftStick = RandomAxis();
+	const FVector2D RightStick = RandomAxis();
+	CurrentInput.LeftStickAxis = FVector2D_NetQuantizeDirection(LeftStick);
+	CurrentInput.RightStickAxis = FVector2D_NetQuantizeDirection(RightStick);
+
+	// Only use the commands that are bound to an action, with an axis value for the actions that have one.
+	CurrentInput.InputCommand = 0;
+	CurrentInput.AxisInputMap.Reset();
+	const TArray<FName> InputActionNames = FRecallInputActionTableRow::GetInputActionNames(InputActionTable);
+	const int32 InputCount = FMath::Min(InputActionNames.Num(), MAX_RECALL_INPUT_COUNT);
+	for (int32 InputIndex = 0; InputIndex < InputCount; InputIndex++)
+	{
+		const UInputAction* InputAction = FRecallInputActionTableRow::GetInputAction(InputActionTable, InputActionNames[InputIndex]);
+		if (!IsValid(InputAction) || DebugRandomInputStream.FRand() < 0.5f)
+		{
+			continue;
+		}
+
+		SetInputState(InputIndex, true);
+		if (InputAction->ValueType != EInputActionValueType::Boolean)
+		{
+			const FVector2D AxisValue = RandomAxis();
+			CurrentInput.AxisInputMap.Add(1 << InputIndex, FVector2D_NetQuantizeDirection(AxisValue));
+		}
+	}
+
+	if (bUseGameSimulationMousePosition)
+	{
+		int32 ViewportSizeX = 0, ViewportSizeY = 0;
+		GetViewportSize(ViewportSizeX, ViewportSizeY);
+
+		const FVector2D MousePosition(DebugRandomInputStream.FRand() * ViewportSizeX, DebugRandomInputStream.FRand() * ViewportSizeY);
+		CurrentInput.MousePosition = MousePosition;
+
+		FVector MouseWorldPosition;
+		if (DeprojectScreenToHorizontalPlane(MousePosition, GameSimulationMousePlaneZ, MouseWorldPosition))
+		{
+			CurrentInput.MouseWorldPosition = MouseWorldPosition;
+		}
+	}
+}
+#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 #pragma endregion INPUT
 
 void ARecallPlayerController::JoinGame()

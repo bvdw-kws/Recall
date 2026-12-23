@@ -116,6 +116,11 @@ protected:
 	 */
 	bool DeprojectMouseToHorizontalPlane(double PlaneZ, FVector& OutWorldPosition) const;
 
+	/**
+	 * Project a screen position on a horizontal plane at the given height.
+	 */
+	bool DeprojectScreenToHorizontalPlane(const FVector2D& ScreenPosition, double PlaneZ, FVector& OutWorldPosition) const;
+
 	UPROPERTY(EditDefaultsOnly, Category="Input|Playing")
 	TObjectPtr<UCurveFloat> LeftStickRemappingCurve;
 
@@ -159,6 +164,25 @@ protected:
 
 	void PushInput(const FRecallInput& Input);
 	void ClearCurrentInput();
+
+#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+#pragma region DEBUG_RANDOM_INPUT
+public:
+	/**
+	 * Replace the input of the local player with random values that change almost every frame.
+	 * The other peers can't predict them, which forces rollbacks and helps to reproduce desyncs in automated tests.
+	 */
+	void SetDebugRandomInputEnabled(bool bEnabled);
+	bool IsDebugRandomInputEnabled() const { return bDebugRandomInput; }
+
+private:
+	void TickDebugRandomInput();
+
+	/** Only drives the local input, which is replicated like any other input: it does not have to be deterministic. */
+	FRandomStream DebugRandomInputStream;
+	bool bDebugRandomInput = false;
+#pragma endregion DEBUG_RANDOM_INPUT
+#endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 
 	void OnToggleDebugMenu(bool bOpen);
 

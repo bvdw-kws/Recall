@@ -236,7 +236,12 @@ void URecallEntitySubsystem::CreateControllerEntity(const TObjectPtr<const UMass
 #if RECALL_DESYNC_LOG
 	const FRecallMassEntityManagerOps& Ops = GetEntityManagerOps();
 	int32 AbsoluteIndex = INDEX_NONE, ChunkIndex = INDEX_NONE;
-	Ops.GetEntityIndexInArchetype(OutEntity, Ops.FindEntityArchetype(OutEntity), AbsoluteIndex, ChunkIndex);
+	// The archetype only gets an id once a snapshot used it, so the first controller of an archetype has none yet.
+	const FRecallArchetypeId ArchetypeId = Ops.FindEntityArchetype(OutEntity);
+	if (ArchetypeId != INDEX_NONE)
+	{
+		Ops.GetEntityIndexInArchetype(OutEntity, ArchetypeId, AbsoluteIndex, ChunkIndex);
+	}
 	RECALL_DESYNC_LOG_STR(World, ControllerEntityCreated,
 		FString::Printf(TEXT("ControllerID: %s, Entity: %s, AbsoluteIndex: %d, ChunkIndex: %d"),
 			*InParams.OwnerControllerId, *OutEntity.DebugGetDescription(), AbsoluteIndex, ChunkIndex));

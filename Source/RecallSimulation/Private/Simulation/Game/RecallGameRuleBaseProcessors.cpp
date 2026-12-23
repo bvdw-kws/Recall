@@ -8,6 +8,7 @@
 #include "RecallGameRuleBaseProcessors.h"
 
 #include "MassExecutionContext.h"
+#include "Simulation/Game/RecallGameRuleProcessorGroupTypes.h"
 #include "System/Game/RecallGameRuleSubsystem.h"
 
 //----------------------------------------------------------------------//
@@ -17,6 +18,7 @@ URecallGameRuleBaseProcessor::URecallGameRuleBaseProcessor()
 {
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::All);
 	ProcessingPhase = EMassProcessingPhase::FrameEnd;
+	ExecutionOrder.ExecuteInGroup = Recall::Game::ProcessorGroupNames::MatchTime;
 }
 
 void URecallGameRuleBaseProcessor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& InEntityManager)
