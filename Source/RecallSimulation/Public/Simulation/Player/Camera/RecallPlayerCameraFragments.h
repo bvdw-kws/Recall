@@ -23,6 +23,13 @@ struct RECALLSIMULATION_API FRecallPlayerCameraFragment : public FMassFragment
 	// Follow the player
 	UPROPERTY(VisibleAnywhere)
 	bool bFollowPlayer = true;
+
+	/**
+	 * Multiplies FRecallPlayerCameraSettings::RenderBoxExtent. Written by the simulation when the camera is expected
+	 * to see more than usual (e.g. zoomed out), 1 is the default. The representation only reads it.
+	 */
+	UPROPERTY(VisibleAnywhere)
+	float RenderBoxScale = 1.0f;
 };
 
 template <>
