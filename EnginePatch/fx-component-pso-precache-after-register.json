@@ -1,0 +1,29 @@
+{
+  "patchId": "fx-component-pso-precache-after-register",
+  "description": "Precache the PSOs of an effect component again after it is registered again (Recall object pool): unregistering resets the precache data of the primitive component, but not the flag of the effect component, which triggered an ensure and a long hitch",
+  "plugin": "Recall",
+  "versions": [
+    {
+      "engineVersions": [
+        "5.8"
+      ],
+      "files": [
+        {
+          "file": "Runtime/Engine/Private/Particles/ParticleSystemComponent.cpp",
+          "operations": [
+            {
+              "id": "use-primitive-precache-state",
+              "line": 309,
+              "remove": [
+                "\tif (!FApp::CanEverRender() || (!IsComponentPSOPrecachingEnabled()) || FXSystemAsset == nullptr || bPSOPrecacheCalled)"
+              ],
+              "add": [
+                "\tif (!FApp::CanEverRender() || (!IsComponentPSOPrecachingEnabled()) || FXSystemAsset == nullptr || PSOPrecacheComponentData.IsPSOPrecacheCalled())"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
