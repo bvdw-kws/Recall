@@ -8,6 +8,7 @@
 
 #include "CoreMinimal.h"
 #include "StateTreeDelegate.h"
+#include "StructUtils/PropertyBag.h"
 #include "System/AI/RecallStateTreeInstanceTypes.h"
 
 #include "RecallStateTreeSnapshotTypes.generated.h"
@@ -30,7 +31,7 @@ struct FRecallStateTreeActiveStatesSnapshot
 	UPROPERTY(VisibleAnywhere)
 	TArray<uint32> StateIDs;
 	
-	void Save(const FStateTreeActiveStates& ActiveStates, uint32 UniqueIdGenerator);
+	void Save(const FStateTreeActiveStates& ActiveStates);
 	void Restore(FStateTreeActiveStates& ActiveStates) const;
 };
 
@@ -61,7 +62,7 @@ struct FRecallStateTreeActiveFrameSnapshot
 	UPROPERTY(VisibleAnywhere, meta=(AllowedClasses="/Script/StateTreeModule.StateTree"))
 	FSoftObjectPath StateTreePath;
 
-	void Save(const FStateTreeExecutionFrame& ActiveFrame, uint32 UniqueIdGenerator);
+	void Save(const FStateTreeExecutionFrame& ActiveFrame);
 	void Restore(FStateTreeExecutionFrame& ActiveFrame) const;
 };
 
@@ -106,7 +107,7 @@ protected:
 
 	/** Global parameters */
 	UPROPERTY(VisibleAnywhere)
-	TArray<uint8> GlobalParametersMemory;
+	FInstancedPropertyBag GlobalParameters;
 
 	/** Execution runtime data structs (new in 5.8, transient in FStateTreeInstanceStorage) */
 	UPROPERTY(VisibleAnywhere)

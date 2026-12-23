@@ -75,7 +75,11 @@ void URecallEntitySubsystem::Save(const FRecallSnapshotContext& Context, FInstan
 		return;
 	}
 	
-	OutSnapshot.InitializeAs<FRecallEntityManagerSnapshot>();
+	// The rollback keeps saving in the same snapshots: keep the previous data so the tracker can reuse its memory.
+	if (OutSnapshot.GetPtr<FRecallEntityManagerSnapshot>() == nullptr)
+	{
+		OutSnapshot.InitializeAs<FRecallEntityManagerSnapshot>();
+	}
 
 	Tracker.Save(GetEntityManagerOps(), OutSnapshot.GetMutable<FRecallEntityManagerSnapshot>());
 }

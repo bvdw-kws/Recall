@@ -1,0 +1,76 @@
+{
+  "patchId": "mass-processor-dependency-solver-performance",
+  "description": "Faster processor graph rebuild when an archetype is created (Recall): do not copy the resource users for every archetype conflict check, and check every user once. The resulting order is unchanged",
+  "plugin": "Recall",
+  "versions": [
+    {
+      "engineVersions": [
+        "5.8"
+      ],
+      "files": [
+        {
+          "file": "Runtime/MassEntity/Private/MassProcessorDependencySolver.cpp",
+          "operations": [
+            {
+              "id": "conflict-by-reference",
+              "line": 309,
+              "remove": [
+                "bool FMassProcessorDependencySolver::FResourceUsage::HasArchetypeConflict(TMassExecutionAccess<FResourceAccess> ElementAccess, const TArray<FMassArchetypeHandle>& InArchetypes) const"
+              ],
+              "add": [
+                "bool FMassProcessorDependencySolver::FResourceUsage::HasArchetypeConflict(const TMassExecutionAccess<FResourceAccess>& ElementAccess, const TArray<FMassArchetypeHandle>& InArchetypes) const"
+              ]
+            },
+            {
+              "id": "declare-checked-users",
+              "line": 320,
+              "remove": [],
+              "add": [
+                "\t// A node uses many elements, but its archetypes only have to be checked once.",
+                "\tTBitArray<> CheckedUsers(false, AllNodesView.Num());",
+                ""
+              ]
+            },
+            {
+              "id": "skip-checked-users",
+              "line": 326,
+              "remove": [],
+              "add": [
+                "\t\t\t\tif (CheckedUsers[UserIndex])",
+                "\t\t\t\t{",
+                "\t\t\t\t\tcontinue;",
+                "\t\t\t\t}",
+                "\t\t\t\tCheckedUsers[UserIndex] = true;",
+                ""
+              ]
+            },
+            {
+              "id": "trace-solve",
+              "line": 1022,
+              "remove": [],
+              "add": [
+                "\tTRACE_CPUPROFILER_EVENT_SCOPE_STR(\"Mass ResolveDependencies Solve\");",
+                ""
+              ]
+            }
+          ]
+        },
+        {
+          "file": "Runtime/MassEntity/Public/MassProcessorDependencySolver.h",
+          "operations": [
+            {
+              "id": "conflict-by-reference-declaration",
+              "line": 187,
+              "remove": [
+                "\t\tbool HasArchetypeConflict(TMassExecutionAccess<FResourceAccess> ElementAccess, const TArray<FMassArchetypeHandle>& InArchetypes) const;"
+              ],
+              "add": [
+                "\t\tbool HasArchetypeConflict(const TMassExecutionAccess<FResourceAccess>& ElementAccess, const TArray<FMassArchetypeHandle>& InArchetypes) const;"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

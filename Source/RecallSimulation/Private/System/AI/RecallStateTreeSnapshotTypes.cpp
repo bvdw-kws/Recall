@@ -8,29 +8,46 @@
 #include "RecallStateTreeSnapshotTypes.h"
 
 #include "Async/ParallelFor.h"
-#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "Serialization/MemoryReader.h"
-#include "Serialization/MemoryWriter.h"
 #include "UObject/GarbageCollection.h"
 #include "StateTree.h"
+
+namespace
+{
+	/** The state tree IDs only hold their number but have no getter, searching it gets slower during the whole match. */
+	template<typename IDType>
+	uint32 GetUniqueIdValue(const IDType& ID)
+	{
+		static_assert(sizeof(IDType) == sizeof(uint32) && std::is_trivially_copyable_v<IDType>, "The ID should only hold its number");
+		uint32 Value = 0;
+		FMemory::Memcpy(&Value, &ID, sizeof(Value));
+		return Value;
+	}
+
+	/** Flags the unused instances, to not search every instance in the free list. */
+	TBitArray<> MakeFreeInstanceFlags(const TArray<int32>& Freelist, int32 InstanceCount)
+	{
+		TBitArray<> Flags(false, InstanceCount);
+		for (const int32 Index : Freelist)
+		{
+			if (Flags.IsValidIndex(Index))
+			{
+				Flags[Index] = true;
+			}
+		}
+		return Flags;
+	}
+}
 
 //----------------------------------------------------------------------//
 // FRecallStateTreeActiveStatesSnapshot
 //----------------------------------------------------------------------//
-void FRecallStateTreeActiveStatesSnapshot::Save(const FStateTreeActiveStates& ActiveStates, uint32 UniqueIdGenerator)
+void FRecallStateTreeActiveStatesSnapshot::Save(const FStateTreeActiveStates& ActiveStates)
 {
 	StateIDs.SetNum(ActiveStates.NumStates);
 
-	for (uint32 UniqueId = UniqueIdGenerator; UniqueId > 0; --UniqueId)
+	for (int32 StateIndex = 0; StateIndex < ActiveStates.NumStates; ++StateIndex)
 	{
-		for (int32 StateIndex = 0; StateIndex < ActiveStates.NumStates; ++StateIndex)
-		{
-			if (ActiveStates.StateIDs[StateIndex] == UE::StateTree::FActiveStateID(UniqueId))
-			{
-				StateIDs[StateIndex] = UniqueId;
-				break;
-			}
-		}
+		StateIDs[StateIndex] = GetUniqueIdValue(ActiveStates.StateIDs[StateIndex]);
 	}
 }
 
@@ -45,27 +62,18 @@ void FRecallStateTreeActiveStatesSnapshot::Restore(FStateTreeActiveStates& Activ
 //----------------------------------------------------------------------//
 // FRecallStateTreeActiveFrameSnapshot
 //----------------------------------------------------------------------//
-void FRecallStateTreeActiveFrameSnapshot::Save(const FStateTreeExecutionFrame& ActiveFrame, uint32 UniqueIdGenerator)
+void FRecallStateTreeActiveFrameSnapshot::Save(const FStateTreeExecutionFrame& ActiveFrame)
 {
-	if (ActiveFrame.StateTree)
-	{
-		StateTreePath = ActiveFrame.StateTree->GetPathName();
-	}
+	// Without a conversion to string, this is done for every state tree of every snapshot
+	StateTreePath = FSoftObjectPath(ActiveFrame.StateTree.Get());
 
-	for (uint32 UniqueId = UniqueIdGenerator; UniqueId > 0; --UniqueId)
-	{
-		if (ActiveFrame.FrameID == UE::StateTree::FActiveFrameID(UniqueId))
-		{
-			FrameID = UniqueId;
-			break;
-		}
-	}
+	FrameID = GetUniqueIdValue(ActiveFrame.FrameID);
 
 	NumCurrentlyActiveStates = ActiveFrame.ActiveStates.NumStates;
 	ActiveTasksStatus = ActiveFrame.ActiveTasksStatus;
 	ActiveNodeIndex = ActiveFrame.ActiveNodeIndex.AsInt32();
 
-	ActiveStates.Save(ActiveFrame.ActiveStates, UniqueIdGenerator);
+	ActiveStates.Save(ActiveFrame.ActiveStates);
 }
 
 void FRecallStateTreeActiveFrameSnapshot::Restore(FStateTreeExecutionFrame& ActiveFrame) const
@@ -133,13 +141,7 @@ void FRecallStateTreeInstanceDataArraySnapshot::Restore(UObject& InOwner, FRecal
 		Item.InstanceData.GetMutableStorage().MarkDelegateAsBroadcasted(Dispatcher);
 	}
 
-	FInstancedPropertyBag InstancedPropertyBag;
-
-	FMemoryReader MemoryReader(GlobalParametersMemory, true);
-	FObjectAndNameAsStringProxyArchive Ar(MemoryReader, false);
-	InstancedPropertyBag.Serialize(Ar);
-
-	Item.InstanceData.GetMutableStorage().SetGlobalParameters(InstancedPropertyBag.GetValue());
+	Item.InstanceData.GetMutableStorage().SetGlobalParameters(GlobalParameters.GetValue());
 
 	// Restore ExecutionRuntimeData (new in 5.8, transient — not populated by Init).
 	TArray<FConstStructView> RuntimeViews;
@@ -194,7 +196,7 @@ void FRecallStateTreeInstanceDataArraySnapshot::Save(const FRecallStateTreeInsta
 	for (int32 ActiveFrameIndex = 0; ActiveFrameIndex < ExecutionState.ActiveFrames.Num(); ActiveFrameIndex++)
 	{
 		const FStateTreeExecutionFrame& ActiveFrame = ExecutionState.ActiveFrames[ActiveFrameIndex];
-		ActiveFrames[ActiveFrameIndex].Save(ActiveFrame, UniqueIdGenerator);
+		ActiveFrames[ActiveFrameIndex].Save(ActiveFrame);
 	}
 
 	const TConstArrayView<FStateTreeSharedEvent> EventsView = Item.InstanceData.GetEventQueue().GetEventsView();
@@ -220,10 +222,7 @@ void FRecallStateTreeInstanceDataArraySnapshot::Save(const FRecallStateTreeInsta
 
 	FRecallInstancedPropertyBagWrapper InstancedPropertyBag;
 	InstancedPropertyBag.GetMutableValue().InitializeAs(GlobalParametersView.GetScriptStruct(), GlobalParametersView.GetMemory());
-
-	FMemoryWriter MemoryWriter(GlobalParametersMemory, true);
-	FObjectAndNameAsStringProxyArchive Ar(MemoryWriter, false);
-	InstancedPropertyBag.Serialize(Ar);
+	GlobalParameters = MoveTemp(static_cast<FInstancedPropertyBag&>(InstancedPropertyBag));
 
 	const UE::StateTree::InstanceData::FInstanceContainer& RuntimeData = Item.InstanceData.GetStorage().GetExecutionRuntimeData();
 	ExecutionRuntimeStructs.SetNum(RuntimeData.Num());
@@ -251,6 +250,7 @@ void FRecallStateTreeInstanceDataSnapshot::GetInstanceDataArray(UObject& InOwner
 	InstanceDataArray.SetNumUninitialized(ItemSnapshots.Num());
 
 	const int32 ThreadCount = (InstanceDataArray.Num() / RecallStateTreeInstancePerThread) + 1;
+	const TBitArray<> FreeInstances = MakeFreeInstanceFlags(InstanceDataFreelist, InstanceDataArray.Num());
 	
 	ParallelFor(ThreadCount, [&](int32 ThreadIndex)
 		{
@@ -261,7 +261,7 @@ void FRecallStateTreeInstanceDataSnapshot::GetInstanceDataArray(UObject& InOwner
 		
 			for (int32 Index = StartIndex; Index < EndIndex; Index++)
 			{
-				if (!InstanceDataFreelist.Contains(Index))
+				if (!FreeInstances[Index])
 				{
 					ItemSnapshots[Index].Restore(InOwner, InstanceDataArray[Index]);
 				}
@@ -281,6 +281,7 @@ void FRecallStateTreeInstanceDataSnapshot::SetInstanceDataArray(const TArray<FRe
 	ItemSnapshots.SetNumUninitialized(InstanceDataArray.Num());
 
 	const int32 ThreadCount = (InstanceDataArray.Num() / RecallStateTreeInstancePerThread) + 1;
+	const TBitArray<> FreeInstances = MakeFreeInstanceFlags(InstanceDataFreelist, InstanceDataArray.Num());
 
 	ParallelFor(ThreadCount, [&](int32 ThreadIndex)
 		{
@@ -295,7 +296,7 @@ void FRecallStateTreeInstanceDataSnapshot::SetInstanceDataArray(const TArray<FRe
 
 			for (int32 Index = StartIndex; Index < EndIndex; Index++)
 			{
-				if (!InstanceDataFreelist.Contains(Index))
+				if (!FreeInstances[Index])
 				{
 					ItemSnapshots[Index].Save(InstanceDataArray[Index]);
 				}

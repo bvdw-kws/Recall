@@ -40,7 +40,8 @@ CCR\Plugins\UnrealEnginePatch\Scripts\SyncPatches.bat <project_dir> <engine_dir>
 | `mass-entity-manager` | Serial number accessors (`GetSerialNumberGenerator`, `SetSerialNumberGenerator`, `GetAllEntities`) |
 | `mass-entity-manager-extended` | Snapshot/restore methods: `DestroyEntity(bSignalObservers)`, `BuildEntity(ChunkIndex)`, `DestroyAllEntities`, `RestoreEntitySerialNumber`, shared fragment map/hash/reset helpers, archetype chunk accessors, deterministic `GetStructCrc32`, `DefaultSharedFragments` reset-to-default caching |
 | `mass-entity-storage-free-index-order` | Deterministic free index ordering for reproducible entity slot reuse |
-| `mass-entity-query-deterministic-sort` | Deterministic archetype sort in `CacheArchetypes` for rollback reproducibility |
+| `mass-entity-query-deterministic-sort` | Deterministic archetype sort in `CacheArchetypes` for rollback reproducibility, with a sort key built once per archetype |
+| `mass-processor-dependency-solver-performance` | Faster processor graph rebuild when an archetype is created (same resulting order) |
 | `mass-processing-parallel-always` | Forces `MASS_DO_PARALLEL 1` regardless of server flag |
 | `mass-processing-render-phase` | Adds `Render` phase to `EMassProcessingPhase` for render-tick processors |
 | `mass-processing-manual-step` | Adds `ExecuteStep()` and `DisableTickFunctions()` for manual fixed-step control |

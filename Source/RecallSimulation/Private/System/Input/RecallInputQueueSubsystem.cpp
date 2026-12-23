@@ -83,14 +83,11 @@ void URecallInputQueueSubsystem::Save(const FRecallSnapshotContext& Context, FIn
 			Snasphot.PlayerInputLock = *PlayerControlLock.Get();
 		}
 
-		if (InputQueue.IsValid())
+		// A rollback keeps the latest inputs (see Restore), don't copy the whole input history every frame.
+		if (Context.IsSnapshot() && InputQueue.IsValid())
 		{
 			Snasphot.InputQueue = *InputQueue.Get();
-
-			if (Context.IsSnapshot())
-			{
-				Snasphot.InputQueue.RemoveInputPastFrame(Context.Frame);
-			}
+			Snasphot.InputQueue.RemoveInputPastFrame(Context.Frame);
 		}
 	}
 }

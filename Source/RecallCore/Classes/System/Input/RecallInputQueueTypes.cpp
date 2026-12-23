@@ -231,20 +231,14 @@ bool FRecallInputQueueArray::PushFrameInput(const FRecallFrameInput& FrameInput)
 
 bool FRecallInputQueueArray::FindInput(uint32 Frame, FRecallInput& OutInput) const
 {
-	for (const FRecallInputQueueItemEntry& Item : Items)
+	// The queue keeps the whole match and we almost always look for a recent frame, so start from the end.
+	for (int32 ItemIndex = Items.Num() - 1; ItemIndex >= 0; ItemIndex--)
 	{
-		if (Item.IsBeforeFrame(Frame))
-		{
-			continue;
-		}
-		else if (Item.IsDuringFrame(Frame))
+		const FRecallInputQueueItemEntry& Item = Items[ItemIndex];
+		if (Item.IsDuringFrame(Frame))
 		{
 			OutInput = Item.Input;
 			return true;
-		}
-		else if (Item.IsAfterFrame(Frame))
-		{
-			break;
 		}
 	}
 

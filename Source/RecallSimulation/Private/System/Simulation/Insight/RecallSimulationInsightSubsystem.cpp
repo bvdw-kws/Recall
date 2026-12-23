@@ -273,7 +273,7 @@ FRecallSimulationFrameReport URecallSimulationInsightSubsystem::GenerateFrameRep
 	TArray<uint32> EntitiesHash;
 	EntitiesHash.SetNum(Entities.Num());
 	
-	ParallelFor(Entities.Num(), [&EntityManager, &Entities, &EntitiesHash](int32 Index)
+	ParallelFor(TEXT("URecallSimulationInsightSubsystem::GenerateFrameReport ParallelFor"), Entities.Num(), 1, [&EntityManager, &Entities, &EntitiesHash](int32 Index)
 	{
 		const FMassEntityHandle& Entity = Entities[Index];
 		const FMassEntityView EntityView(EntityManager, Entity);

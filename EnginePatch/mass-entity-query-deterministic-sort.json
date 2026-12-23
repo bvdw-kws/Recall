@@ -1,6 +1,6 @@
 {
   "patchId": "mass-entity-query-deterministic-sort",
-  "description": "Add deterministic archetype sort in CacheArchetypes for rollback netcode reproducibility (Recall)",
+  "description": "Add deterministic archetype sort in CacheArchetypes for rollback netcode reproducibility (Recall). The sort key is built once per archetype, and a query is only sorted again when a new archetype matches it.",
   "plugin": "Recall",
   "versions": [
     {
@@ -12,83 +12,128 @@
           "file": "Runtime/MassEntity/Private/MassEntityQuery.cpp",
           "operations": [
             {
-              "id": "force-full-rebuild-on-archetype-change",
-              "line": 172,
-              "remove": [],
-              "add": [
-                "\t// Force full cache rebuild when archetypes have changed to ensure deterministic ordering",
-                "\telse if (bUpdateArchetypes)",
-                "\t{",
-                "\t\tValidArchetypes.Reset();",
-                "\t\tOrderedArchetypeIndices.Reset();",
-                "\t\tCachedGroupIDs.Reset();",
-                "\t\tLastUpdatedArchetypeDataVersion = 0;",
-                "\t\tArchetypeFragmentMapping.Reset();",
-                "\t}"
-              ]
-            },
-            {
-              "id": "sort-new-valid-archetypes",
+              "id": "sort-valid-archetypes",
               "line": 194,
               "remove": [],
               "add": [
-                "\t\t// Sort NewValidArchetypes deterministically for rollback netcode compatibility",
+                "\t\t// The order of the archetypes must not depend on when they were created, for rollback netcode compatibility: when a new",
+                "\t\t// one matches, sort them all again",
+                "\t\tif (NewValidArchetypes.Num() > 0 && ValidArchetypes.Num() > 0)",
+                "\t\t{",
+                "\t\t\tNewValidArchetypes.Append(ValidArchetypes);",
+                "\t\t\tValidArchetypes.Reset();",
+                "\t\t\tOrderedArchetypeIndices.Reset();",
+                "\t\t\tCachedGroupIDs.Reset();",
+                "\t\t\tArchetypeFragmentMapping.Reset();",
+                "\t\t}",
                 "\t\tif (NewValidArchetypes.Num() > 1)",
                 "\t\t{",
+                "\t\t\tTRACE_CPUPROFILER_EVENT_SCOPE_STR(\"Mass SortArchetypes\")",
                 "\t\t\tNewValidArchetypes.Sort([](const FMassArchetypeHandle& A, const FMassArchetypeHandle& B)",
                 "\t\t\t{",
-                "\t\t\t\tif (!A.IsValid() || !B.IsValid()) { return A.IsValid() < B.IsValid(); }",
-                "\t\t\t\tconst FMassArchetypeData* DataA = &FMassArchetypeHelper::ArchetypeDataFromHandleChecked(A);",
-                "\t\t\t\tconst FMassArchetypeData* DataB = &FMassArchetypeHelper::ArchetypeDataFromHandleChecked(B);",
-                "\t\t\t\tif (DataA && DataB)",
+                "\t\t\t\tconst FMassArchetypeData& DataA = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(A);",
+                "\t\t\t\tconst FMassArchetypeData& DataB = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(B);",
+                "\t\t\t\tif (&DataA == &DataB)",
                 "\t\t\t\t{",
-                "\t\t\t\t\t// 1. Compare fragment counts",
-                "\t\t\t\t\tconst int32 FragmentCountA = DataA->GetFragmentConfigs().Num();",
-                "\t\t\t\t\tconst int32 FragmentCountB = DataB->GetFragmentConfigs().Num();",
-                "\t\t\t\t\tif (FragmentCountA != FragmentCountB)",
-                "\t\t\t\t\t{",
-                "\t\t\t\t\t\treturn FragmentCountA < FragmentCountB;",
-                "\t\t\t\t\t}",
-                "\t\t\t\t\t// 2. Compare bytes per entity",
-                "\t\t\t\t\tconst SIZE_T BytesPerEntityA = DataA->GetBytesPerEntity();",
-                "\t\t\t\t\tconst SIZE_T BytesPerEntityB = DataB->GetBytesPerEntity();",
-                "\t\t\t\t\tif (BytesPerEntityA != BytesPerEntityB)",
-                "\t\t\t\t\t{",
-                "\t\t\t\t\t\treturn BytesPerEntityA < BytesPerEntityB;",
-                "\t\t\t\t\t}",
-                "\t\t\t\t\t// 3. Compare the composition by type names. The composition hash uses Mass type indices, which depend on the",
-                "\t\t\t\t\t// order the types were registered in the process and so differ between clients.",
-                "\t\t\t\t\tconst auto BuildCompositionKey = [](const FMassArchetypeData* Data)",
-                "\t\t\t\t\t{",
-                "\t\t\t\t\t\tconst FMassArchetypeCompositionDescriptor& Composition = Data->GetCompositionDescriptor();",
-                "\t\t\t\t\t\tTArray<FString> Names;",
-                "\t\t\t\t\t\tconst auto AppendTypes = [&Names](const TCHAR* Prefix, const auto& BitSet)",
-                "\t\t\t\t\t\t{",
-                "\t\t\t\t\t\t\tBitSet.ExportTypes([&Names, Prefix](const UScriptStruct* Type)",
-                "\t\t\t\t\t\t\t{",
-                "\t\t\t\t\t\t\t\tNames.Add(FString(Prefix) + Type->GetPathName());",
-                "\t\t\t\t\t\t\t\treturn true;",
-                "\t\t\t\t\t\t\t});",
-                "\t\t\t\t\t\t};",
-                "\t\t\t\t\t\tAppendTypes(TEXT(\"F:\"), Composition.Get<FMassFragmentBitSet>());",
-                "\t\t\t\t\t\tAppendTypes(TEXT(\"T:\"), Composition.Get<FMassTagBitSet>());",
-                "\t\t\t\t\t\tAppendTypes(TEXT(\"C:\"), Composition.Get<FMassChunkFragmentBitSet>());",
-                "\t\t\t\t\t\tAppendTypes(TEXT(\"S:\"), Composition.Get<FMassSharedFragmentBitSet>());",
-                "\t\t\t\t\t\tAppendTypes(TEXT(\"K:\"), Composition.Get<FMassConstSharedFragmentBitSet>());",
-                "\t\t\t\t\t\tNames.Sort();",
-                "\t\t\t\t\t\treturn FString::Join(Names, TEXT(\",\"));",
-                "\t\t\t\t\t};",
-                "\t\t\t\t\tconst int32 CompositionCompare = BuildCompositionKey(DataA).Compare(BuildCompositionKey(DataB));",
-                "\t\t\t\t\tif (CompositionCompare != 0)",
-                "\t\t\t\t\t{",
-                "\t\t\t\t\t\treturn CompositionCompare < 0;",
-                "\t\t\t\t\t}",
+                "\t\t\t\t\treturn false;",
+                "\t\t\t\t}",
+                "\t\t\t\t// 1. Compare fragment counts",
+                "\t\t\t\tconst int32 FragmentCountA = DataA.GetFragmentConfigs().Num();",
+                "\t\t\t\tconst int32 FragmentCountB = DataB.GetFragmentConfigs().Num();",
+                "\t\t\t\tif (FragmentCountA != FragmentCountB)",
+                "\t\t\t\t{",
+                "\t\t\t\t\treturn FragmentCountA < FragmentCountB;",
+                "\t\t\t\t}",
+                "\t\t\t\t// 2. Compare bytes per entity",
+                "\t\t\t\tconst SIZE_T BytesPerEntityA = DataA.GetBytesPerEntity();",
+                "\t\t\t\tconst SIZE_T BytesPerEntityB = DataB.GetBytesPerEntity();",
+                "\t\t\t\tif (BytesPerEntityA != BytesPerEntityB)",
+                "\t\t\t\t{",
+                "\t\t\t\t\treturn BytesPerEntityA < BytesPerEntityB;",
+                "\t\t\t\t}",
+                "\t\t\t\t// 3. Compare the composition by type names",
+                "\t\t\t\tconst int32 CompositionCompare = DataA.GetCompositionSortKey().Compare(DataB.GetCompositionSortKey());",
+                "\t\t\t\tif (CompositionCompare != 0)",
+                "\t\t\t\t{",
+                "\t\t\t\t\treturn CompositionCompare < 0;",
                 "\t\t\t\t}",
                 "\t\t\t\t// 4. Final fallback - archetype handle hash",
-                "\t\t\t\tensureAlwaysMsgf(false, TEXT(\"%hs TypeHash is null\"), __FUNCTION__);",
+                "\t\t\t\tensureAlwaysMsgf(false, TEXT(\"%hs two archetypes have the same composition\"), __FUNCTION__);",
                 "\t\t\t\treturn GetTypeHash(A) < GetTypeHash(B);",
                 "\t\t\t});",
                 "\t\t}"
+              ]
+            }
+          ]
+        },
+        {
+          "file": "Runtime/MassEntity/Private/MassArchetypeData.cpp",
+          "operations": [
+            {
+              "id": "build-sort-key-initialize",
+              "line": 282,
+              "remove": [],
+              "add": [
+                "",
+                "\tBuildCompositionSortKey();"
+              ]
+            },
+            {
+              "id": "build-sort-key-initialize-with-similar",
+              "line": 318,
+              "remove": [],
+              "add": [
+                "",
+                "\tBuildCompositionSortKey();",
+                "}",
+                "",
+                "void FMassArchetypeData::BuildCompositionSortKey()",
+                "{",
+                "\tconst FMassArchetypeCompositionDescriptor& Composition = GetCompositionDescriptor();",
+                "\tTArray<FString> Names;",
+                "\tconst auto AppendTypes = [&Names](const TCHAR* Prefix, const auto& BitSet)",
+                "\t{",
+                "\t\tBitSet.ExportTypes([&Names, Prefix](const UScriptStruct* Type)",
+                "\t\t{",
+                "\t\t\tNames.Add(FString(Prefix) + Type->GetPathName());",
+                "\t\t\treturn true;",
+                "\t\t});",
+                "\t};",
+                "\tAppendTypes(TEXT(\"F:\"), Composition.Get<FMassFragmentBitSet>());",
+                "\tAppendTypes(TEXT(\"T:\"), Composition.Get<FMassTagBitSet>());",
+                "\tAppendTypes(TEXT(\"C:\"), Composition.Get<FMassChunkFragmentBitSet>());",
+                "\tAppendTypes(TEXT(\"S:\"), Composition.Get<FMassSharedFragmentBitSet>());",
+                "\tAppendTypes(TEXT(\"K:\"), Composition.Get<FMassConstSharedFragmentBitSet>());",
+                "\tNames.Sort();",
+                "\tCompositionSortKey = FString::Join(Names, TEXT(\",\"));"
+              ]
+            }
+          ]
+        },
+        {
+          "file": "Runtime/MassEntity/Internal/MassArchetypeData.h",
+          "operations": [
+            {
+              "id": "sort-key-member",
+              "line": 435,
+              "remove": [],
+              "add": [
+                "",
+                "\t/**",
+                "\t * Composition by type names, sorted: the order of the archetypes in the queries. The composition hash uses Mass type",
+                "\t * indices, which depend on the order the types were registered in the process and so differ between clients.",
+                "\t */",
+                "\tFString CompositionSortKey;",
+                "",
+                "\tvoid BuildCompositionSortKey();"
+              ]
+            },
+            {
+              "id": "sort-key-getter",
+              "line": 609,
+              "remove": [],
+              "add": [
+                "\tconst FString& GetCompositionSortKey() const { return CompositionSortKey; }"
               ]
             }
           ]

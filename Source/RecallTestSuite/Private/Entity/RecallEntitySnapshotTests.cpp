@@ -12,6 +12,7 @@
 #include "Entity/RecallTestEntityFragments.h"
 #include "Entity/RecallTestEntityManager.h"
 #include "MassEntityManager.h"
+#include "MassEntityQuery.h"
 #include "Math/RandomStream.h"
 #include "System/Entity/RecallEntityTracker.h"
 #include "System/Entity/RecallMassEntityManagerOps.h"
@@ -783,6 +784,61 @@ bool FRecallEntitySnapshotIdempotentTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallEntitySnapshotReusedTest, "Recall.Entity.Snapshot.Reused",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallEntitySnapshotReusedTest::RunTest(const FString& Parameters)
+{
+	// The rollback saves in the snapshots of older frames to reuse their memory, nothing of the old frame can remain
+	ForEachBackend([this](FEntityTestScene& Scene)
+	{
+		IRecallEntityManagerOps& Ops = Scene.Ops();
+		TArray<FMassEntityHandle> A1, A2, B;
+		PopulateScene(Scene, A1, A2, B);
+
+		FRecallEntityManagerSnapshot ReusedSnapshot;
+		Scene.Tracker.Save(Ops, ReusedSnapshot);
+
+		auto SaveAndCompare = [&](const TCHAR* What)
+		{
+			FRecallEntityManagerSnapshot NewSnapshot;
+			Scene.Tracker.Save(Ops, NewSnapshot);
+			Scene.Tracker.Save(Ops, ReusedSnapshot);
+			TestTrue(Scene.Name(What), FRecallEntityManagerSnapshot::StaticStruct()->CompareScriptStruct(&ReusedSnapshot, &NewSnapshot, PPF_None));
+		};
+
+		// Fewer entities and chunks, the last entity index is smaller
+		for (int32 Index = 20; Index < A1.Num(); Index++)
+		{
+			Ops.DestroyEntity(A1[Index]);
+		}
+		for (const FMassEntityHandle& Entity : B)
+		{
+			Ops.DestroyEntity(Entity);
+		}
+		SaveAndCompare(TEXT("Fewer entities"));
+
+		// Other archetypes at the same place in the snapshot
+		for (int32 Index = 0; Index < 20; Index++)
+		{
+			SetA(Ops, A1[Index], -Index);
+			Scene.Backend->AddTag(A1[Index]);
+		}
+		SaveAndCompare(TEXT("Archetype changed"));
+
+		Scene.Create(Scene.ArchB, Scene.NoShared, 120);
+		Scene.Create(Scene.ArchA, Scene.Group3, 60);
+		SaveAndCompare(TEXT("More entities"));
+		const FEntityTestState Saved = CaptureState(Scene);
+
+		Ops.DestroyEntity(A2[4]);
+		Scene.Create(Scene.ArchA, Scene.Group1, 30);
+		Scene.Tracker.Restore(Ops, ReusedSnapshot);
+		TestStatesMatch(*this, Scene.Name(TEXT("Restored from the reused snapshot")), Saved, CaptureState(Scene));
+	});
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallEntityTrackerRegistryTest, "Recall.Entity.Tracker.ControllerRegistry",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
@@ -906,6 +962,77 @@ bool FRecallEntitySnapshotPerformanceTest::RunTest(const FString& Parameters)
 	{
 		FEntityTestScene Scene(MakeUnique<FEntityTestMassBackend>(0)); // Mass's default chunk size
 		Run(Scene);
+	}
+	return true;
+}
+
+//----------------------------------------------------------------------//
+// Recall.Entity.Query.ArchetypeOrder
+//----------------------------------------------------------------------//
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallEntityQueryArchetypeOrderTest, "Recall.Entity.Query.ArchetypeOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRecallEntityQueryArchetypeOrderTest::RunTest(const FString& Parameters)
+{
+	using namespace Recall::EntityTests;
+
+	// Archetypes with FragmentA, one per combination of the other elements. Most have the same fragments and size.
+	constexpr int32 ArchetypeCount = 1 << 4;
+	const auto MakeComposition = [](const int32 Mask)
+	{
+		FMassArchetypeCompositionDescriptor Composition;
+		Composition.Add(FRecallTestFragmentA::StaticStruct());
+		if (Mask & 1) { Composition.Add(FRecallTestTag::StaticStruct()); }
+		if (Mask & 2) { Composition.Add(FRecallTestSharedFragment::StaticStruct()); }
+		if (Mask & 4) { Composition.Add(FRecallTestConstSharedFragment::StaticStruct()); }
+		if (Mask & 8) { Composition.Add(FRecallTestFragmentB::StaticStruct()); }
+		return Composition;
+	};
+
+	// Order of the archetypes in a query, as masks. The query is updated every CacheInterval new archetypes.
+	const auto GetQueryOrder = [&MakeComposition](const TConstArrayView<int32> CreationOrder, const int32 CacheInterval)
+	{
+		FEntityTestMassBackend Backend(SmallChunkMemorySize);
+		FMassEntityQuery Query(Backend.EntityManager);
+		Query.AddRequirement<FRecallTestFragmentA>(EMassFragmentAccess::ReadOnly);
+
+		TMap<FMassArchetypeHandle, int32> MaskByArchetype;
+		for (int32 Index = 0; Index < CreationOrder.Num(); ++Index)
+		{
+			const int32 Mask = CreationOrder[Index];
+			MaskByArchetype.Add(Backend.EntityManager->CreateArchetype(MakeComposition(Mask)), Mask);
+			if ((Index + 1) % CacheInterval == 0)
+			{
+				Query.CacheArchetypes();
+			}
+		}
+		Query.CacheArchetypes();
+
+		TArray<int32> Order;
+		Algo::Transform(Query.GetArchetypes(), Order, [&MaskByArchetype](const FMassArchetypeHandle& Archetype)
+		{
+			return MaskByArchetype.FindRef(Archetype, INDEX_NONE);
+		});
+		return Order;
+	};
+
+	TArray<int32> CreationOrder;
+	for (int32 Mask = 0; Mask < ArchetypeCount; ++Mask)
+	{
+		CreationOrder.Add(Mask);
+	}
+	const TArray<int32> Expected = GetQueryOrder(CreationOrder, ArchetypeCount);
+	TestEqual(TEXT("Every archetype is in the query"), TSet<int32>(Expected).Num(), ArchetypeCount);
+
+	FRandomStream Random(1234);
+	for (const int32 CacheInterval : { 1, 3, ArchetypeCount })
+	{
+		for (int32 Index = CreationOrder.Num() - 1; Index > 0; --Index)
+		{
+			CreationOrder.Swap(Index, Random.RandRange(0, Index));
+		}
+		TestTrue(FString::Printf(TEXT("Same order when created in another order, updated every %d archetypes"), CacheInterval),
+			GetQueryOrder(CreationOrder, CacheInterval) == Expected);
 	}
 	return true;
 }

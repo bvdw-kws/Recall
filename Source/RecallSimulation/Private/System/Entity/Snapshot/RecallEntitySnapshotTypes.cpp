@@ -9,6 +9,12 @@
 
 void FRecallArchetypeCompositionSnapshot::Set(const FMassArchetypeCompositionDescriptor& Composition)
 {
+	FragmentTypes.Reset();
+	TagTypes.Reset();
+	ChunkFragmentTypes.Reset();
+	SharedFragmentTypes.Reset();
+	ConstSharedFragmentTypes.Reset();
+
 	const FMassElementBitSet& Elements = Composition.GetElementsBitSet();
 
 	const FMassFragmentBitSet Fragments = Elements.Get<FMassFragmentBitSet>();

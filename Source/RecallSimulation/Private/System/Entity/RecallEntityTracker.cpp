@@ -63,8 +63,10 @@ void FRecallEntityTracker::SaveEntities(IRecallEntityManagerOps& Ops, FRecallEnt
 		Ops.GetEntityLocations(EntityLocations, /*bWithIndices*/ true);
 	}
 
+	// The snapshot can hold the data of an older frame, everything has to be overwritten.
 	OutSnapshot.SerialNumberGenerator = Ops.GetSerialNumberGenerator();
 	OutSnapshot.EntityCount = EntityLocations.Num();
+	OutSnapshot.LastEntityIndex = INDEX_NONE;
 
 	// Cache our entities first so we know the size of the arrays, and we can order them by absolute index.
 	{
@@ -186,17 +188,24 @@ void FRecallEntityTracker::SaveArchetype(const IRecallEntityManagerOps& Ops, FRe
 					MutableEntity.ChunkIndex = ChunkIndex;
 					MutableEntity.EntityIndex = ChunkEntityIndex;
 				}
+				else
+				{
+					EntitySnapshot.FragmentInstanceList.Reset();
+				}
 			}
 		}
 	}
 
 	TArray<FRecallChunkSnapshot>& ChunkSnapshots = OutArchetypeSnapshot.ChunkSnapshots;
 
+	// Copying an entity is short, do not wake up a thread for a few of them.
+	constexpr int32 EntitiesPerBatch = 8;
+
 	// Scope around the whole ParallelFor, never per entity.
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_GetEntityData);
 	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_GetEntityData);
 
-	ParallelFor(MutableEntities.Num(), [&Ops, &MutableEntities, &ChunkSnapshots](int32 Index)
+	ParallelFor(TEXT("URecallEntitySubsystem::Save_GetEntityData ParallelFor"), MutableEntities.Num(), EntitiesPerBatch, [&Ops, &MutableEntities, &ChunkSnapshots](int32 Index)
 		{
 			const FRecallMutableEntityCache& MutableEntity = MutableEntities[Index];
 
