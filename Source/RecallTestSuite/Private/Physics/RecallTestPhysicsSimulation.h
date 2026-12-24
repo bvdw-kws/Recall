@@ -38,9 +38,9 @@ namespace RecallTestPhysics
 		// ---- Tracker shortcuts ----------------------------------------------------------------------
 
 		/** Creates an enabled sphere at Position, the way an entity body is created then enabled by its constructor. */
-		FRecallPhysicsBodyHandle SpawnBody(const FVector3f& Position)
+		FRecallPhysicsBodyHandle SpawnBody(const FVector3f& Position, const FInstancedStruct& Shape = FInstancedStruct())
 		{
-			const FRecallPhysicsBodyHandle Handle = Tracker.CreateBody(*this, FMassEntityHandle(), FInstancedStruct(), FJPRPhysicsBodyParameters());
+			const FRecallPhysicsBodyHandle Handle = Tracker.CreateBody(*this, FMassEntityHandle(), Shape, FJPRPhysicsBodyParameters());
 			if (!Handle.IsValid())
 			{
 				++NumFailedSpawns;
@@ -201,9 +201,9 @@ namespace RecallTestPhysics
 			JPR::PhysicsWorld::SetBodyMotionType(*World.PhysicsSystem, BodyID, MotionType, ActivationMode);
 		}
 
-		virtual TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override
+		virtual void SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies, TArray<uint8>& OutStateData) override
 		{
-			return World.SaveState(Bodies);
+			World.SaveState(Bodies, OutStateData);
 		}
 
 		virtual bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override

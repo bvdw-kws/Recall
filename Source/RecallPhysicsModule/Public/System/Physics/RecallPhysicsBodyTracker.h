@@ -13,6 +13,7 @@
 #include "Physics/RecallPhysicsConstrainHandle.h"
 #include "Physics/RecallPhysicsTypes.h"
 #include "StructUtils/InstancedStruct.h"
+#include "StructUtils/SharedStruct.h"
 
 struct FRecallPhysicsSnapshot;
 struct FJPRPhysicsBodySnapshot;
@@ -22,11 +23,14 @@ struct FRecallPhysicsBodyRef
 {
 	FMassEntityHandle Entity;
 	TSharedPtr<FJPRPhysicsBody> Body;
-	FInstancedStruct Shape;
+	/** Shape and Params never change once the body is created, the snapshots share this instance. */
+	FConstSharedStruct Shape;
 	FJPRPhysicsBodyParameters Params;
 	bool bRestoreBody = true;
 	TUniquePtr<uint16> LayerOverride;
 	TUniquePtr<EJPRPhysicsMotionType> MotionTypeOverride;
+	/** The last restore that kept this body, see FRecallPhysicsBodyTracker::Restore. */
+	uint32 RestoreID = 0;
 };
 
 /**
@@ -61,8 +65,8 @@ public:
 	virtual EJPRPhysicsMotionType GetBodyMotionType(uint32 BodyID) const = 0;
 	virtual void SetBodyMotionType(uint32 BodyID, EJPRPhysicsMotionType MotionType, EJPRPhysicsActivation ActivationMode) = 0;
 
-	/** Serialize the Jolt world and the given bodies (sorted by serial number). */
-	virtual TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) = 0;
+	/** Serialize the Jolt world and the given bodies (sorted by serial number). OutStateData is overwritten, its memory is reused. */
+	virtual void SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies, TArray<uint8>& OutStateData) = 0;
 	virtual bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) = 0;
 };
 
@@ -178,18 +182,21 @@ public:
 	// Snapshots
 	//----------------------------------------------------------------------//
 
+	/** OutSnapshot is overwritten. Give it a snapshot that is not needed anymore, so its memory is reused. */
 	void Save(IRecallPhysicsBodyOps& Ops, FRecallPhysicsSnapshot& OutSnapshot) const;
 	void Restore(IRecallPhysicsBodyOps& Ops, const FRecallPhysicsSnapshot& InSnapshot);
 
 private:
+	void CreateBody(IRecallPhysicsBodyOps& Ops, const FMassEntityHandle& Entity, const FInstancedStruct& Shape, const FConstSharedStruct& SharedShape,
+		const FJPRPhysicsBodyParameters& Params, bool bRestoreBody, const FRecallPhysicsBodyHandle& Handle);
 	void RegisterBody(const FRecallPhysicsBodyHandle& Handle, FRecallPhysicsBodyRef&& BodyRef);
 	void AddConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
 	void RemoveConstrainRef(const FRecallPhysicsBodyHandle& Handle1, const FRecallPhysicsBodyHandle& Handle2);
 	/** Remove (backend and tracking) every constraint attached to one of the bodies. */
 	void RemoveAttachedConstraints(IRecallPhysicsBodyOps& Ops, TFunctionRef<bool(const FRecallPhysicsBodyHandle&)> IsReleased);
 
-	FJPRPhysicsBodySnapshot TakeBodySnapshot(const FRecallPhysicsBodyHandle& Handle) const;
-	TArray<TSharedPtr<FJPRPhysicsBody>> GetBodiesSortedBySerialNumber() const;
+	const TArray<TSharedPtr<FJPRPhysicsBody>>& GetBodiesSortedBySerialNumber() const;
+	void ResetSortedBodies();
 
 	uint32 SerialNumberGenerator{ 0 };
 	uint32 MaxSerialNumber{ 0 };
@@ -197,4 +204,9 @@ private:
 	TMap<FRecallPhysicsBodyHandle, FRecallPhysicsBodyRef> BodyRefMap;
 	TMap<uint32, FRecallPhysicsBodyHandle> BodyHandleMap;
 	TSet<FRecallPhysicsConstrainHandle> ConstrainRefs;
+
+	/** Built from BodyRefMap when it is needed, empty after a body was added or removed. */
+	mutable TArray<TSharedPtr<FJPRPhysicsBody>> SortedBodies;
+
+	uint32 LastRestoreID{ 0 };
 };

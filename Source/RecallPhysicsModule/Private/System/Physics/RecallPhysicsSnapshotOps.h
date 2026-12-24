@@ -27,7 +27,7 @@ public:
 	virtual void SetBodyObjectLayer(uint32 BodyID, uint16 Layer) override;
 	virtual EJPRPhysicsMotionType GetBodyMotionType(uint32 BodyID) const override;
 	virtual void SetBodyMotionType(uint32 BodyID, EJPRPhysicsMotionType MotionType, EJPRPhysicsActivation ActivationMode) override;
-	virtual TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override;
+	virtual void SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies, TArray<uint8>& OutStateData) override;
 	virtual bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) override;
 
 private:

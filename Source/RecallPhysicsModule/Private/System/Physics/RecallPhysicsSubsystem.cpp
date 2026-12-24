@@ -94,7 +94,11 @@ void URecallPhysicsSubsystem::Save(const FRecallSnapshotContext& Context, FInsta
 		checkf(HitEvents.IsEmpty(), TEXT("Should be reset at the end of each frame"));
 	}
 
-	OutSnapshot.InitializeAs<FRecallPhysicsSnapshot>();
+	// The snapshots are reused, initializing it again would free all its memory.
+	if (OutSnapshot.GetPtr<FRecallPhysicsSnapshot>() == nullptr)
+	{
+		OutSnapshot.InitializeAs<FRecallPhysicsSnapshot>();
+	}
 
 	FRecallPhysicsSnapshotOps Ops(*this);
 	Tracker.Save(Ops, OutSnapshot.GetMutable<FRecallPhysicsSnapshot>());

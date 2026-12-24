@@ -32,6 +32,7 @@ public class RecallTestSuite : ModuleRules
 			"RecallPhysicsModule",
 			"RecallSimulation",
 			"RecallSnapshot",
+			"StateTreeModule",
 		});
 	}
 }

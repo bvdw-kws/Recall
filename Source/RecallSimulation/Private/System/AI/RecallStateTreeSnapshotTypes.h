@@ -76,7 +76,12 @@ struct FRecallStateTreeInstanceDataArraySnapshot
 
 public:
 	void Restore(UObject& InOwner, FRecallStateTreeInstanceDataItem& Item) const;
+	/** Overwrites everything, the snapshot can hold the data of an older frame and reuses its memory. */
 	void Save(const FRecallStateTreeInstanceDataItem& Item);
+
+	/** An unused instance only has to keep its generation, for the next handle to be the same on every client. */
+	void RestoreUnused(FRecallStateTreeInstanceDataItem& Item) const;
+	void SaveUnused(const FRecallStateTreeInstanceDataItem& Item);
 
 protected:
 	/** Struct instances */

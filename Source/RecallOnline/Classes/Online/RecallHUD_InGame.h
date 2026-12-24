@@ -34,6 +34,7 @@ protected:
 	//~ Begin AActor Interface
 protected:
 	virtual void PostInitializeComponents() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	//~ End AActor Interface
 
 protected:
@@ -52,6 +53,10 @@ protected:
 	UPROPERTY(Transient)
 	TWeakObjectPtr<class UCommonActivatableWidget> HUDWidget;
 
+	/** Pending load of HUDWidget, canceled when the HUD is removed before being displayed. */
+	TSharedPtr<struct FStreamableHandle> HUDWidgetLoadHandle;
+
 	void PushHUDWidget(const TSoftClassPtr<class UCommonActivatableWidget>& HUDWidgetClass);
-	void RemoveHUDWidget();
+	/** Removes the HUD widget, also called when the HUD ends play. Override it to remove the widgets displayed over the HUD. */
+	virtual void RemoveHUDWidget();
 };

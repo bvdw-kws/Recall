@@ -102,10 +102,10 @@ private:
 	/** Keep the entities still at their snapshot place, destroy the others. */
 	void PrepareArchetypeRestoreCache(FCriticalSection& EntityManagerLock, IRecallEntityManagerOps& Ops,
 		FRecallArchetypeRestoreCache& ArchetypeRestoreCache) const;
-	/** Reserve every entity index up to the snapshot's last one, hand out the ones to recreate to their archetype. */
+	/** Reserve every free entity index up to the snapshot's last one: the ones to recreate, and the unused ones. */
 	void ReserveRestoreEntities(IRecallEntityManagerOps& Ops, const FRecallEntityManagerSnapshot& Snapshot);
 	void RestoreArchetypeEntities(IRecallEntityManagerOps& Ops, const FRecallArchetypeSnapshot& ArchetypeSnapshot,
-		FRecallArchetypeRestoreCache& ArchetypeRestoreCache) const;
+		FRecallArchetypeRestoreCache& ArchetypeRestoreCache);
 	void ReleaseReservedEntities(IRecallEntityManagerOps& Ops);
 
 	const FRecallControllerEntityEntry* FindControllerEntry(const FString& ControllerID) const;

@@ -9,7 +9,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Physics/Common/JPRPhysicsCommonShapeTypes.h"
 #include "RecallTestPhysicsSimulation.h"
+
+#include <Jolt/Physics/StateRecorderImpl.h>
 
 namespace RecallTestSuite::PhysicsRollback
 {
@@ -336,6 +339,146 @@ bool FRecallPhysicsRollbackScaleTest::RunTest(const FString& Parameters)
 	Params.RollbackInterval = 37;
 	Params.TargetTick = 400;
 	return RecallTestSuite::PhysicsRollback::RunChurnSoak(*this, Params);
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// The state is written without JPH::StateRecorderImpl, it has to stay the same bytes.
+// -------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsRollbackStateBytesTest, "Recall.Physics.Rollback.StateBytes",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsRollbackStateBytesTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	FRecallTestPhysicsSimulation Sim;
+	for (int32 Index = 0; Index < 100; ++Index)
+	{
+		Sim.SpawnBody(GridPosition(Index));
+	}
+	for (int32 Tick = 0; Tick < 60; ++Tick)
+	{
+		Sim.Step();
+	}
+
+	JPH::StateRecorderImpl Expected;
+	Sim.World.PhysicsSystem->SaveState(Expected);
+	for (int32 Index = 0; Index < 100; ++Index)
+	{
+		Expected.Write(uint32(0)); // An enabled body has no state of its own
+	}
+	const std::string ExpectedData = Expected.GetData();
+
+	const FRecallPhysicsSnapshot Snapshot = Sim.Save();
+	TestEqual(TEXT("Size of the state"), Snapshot.Data.Num(), static_cast<int32>(ExpectedData.size()));
+	TestTrue(TEXT("Same bytes as Jolt's recorder"), Snapshot.Data.Num() == static_cast<int32>(ExpectedData.size())
+		&& FMemory::Memcmp(Snapshot.Data.GetData(), ExpectedData.data(), ExpectedData.size()) == 0);
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// The handle was given to a body with another shape after the save: the saved body has to be created again.
+// -------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsRollbackShapeChangedTest, "Recall.Physics.Rollback.ShapeChangedAfterSave",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsRollbackShapeChangedTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	FRecallTestPhysicsSimulation Sim;
+	const FInstancedStruct Capsule = FInstancedStruct::Make<FJPRPhysicsCapsuleShape>();
+	const FRecallPhysicsBodyHandle Kept = Sim.SpawnBody(GridPosition(0), Capsule);
+	const FRecallPhysicsBodyHandle Changed = Sim.SpawnBody(GridPosition(1), Capsule);
+	Sim.Step();
+	const FRecallPhysicsSnapshot Snapshot = Sim.Save();
+	const TArray<float> SavedState = Sim.CaptureState();
+	const TSharedPtr<FJPRPhysicsBody> KeptBody = Sim.Tracker.FindBodyRef(Kept)->Body;
+
+	Sim.ReleaseBody(Changed);
+	Sim.Tracker.CreateBody(Sim, FMassEntityHandle(), FInstancedStruct::Make<FJPRPhysicsMeshShape>(), FJPRPhysicsBodyParameters(), true, Changed);
+	const TSharedPtr<FJPRPhysicsBody> OtherBody = Sim.Tracker.FindBodyRef(Changed)->Body;
+
+	Sim.Restore(Snapshot);
+	const FRecallPhysicsBodyRef* ChangedRef = Sim.Tracker.FindBodyRef(Changed);
+	TestTrue(TEXT("The unchanged body is kept"), Sim.Tracker.FindBodyRef(Kept)->Body == KeptBody);
+	TestTrue(TEXT("The changed body is created again"), ChangedRef->Body != OtherBody);
+	TestTrue(TEXT("With its saved shape"), ChangedRef->Shape.GetScriptStruct() == FJPRPhysicsCapsuleShape::StaticStruct());
+	TestTrue(TEXT("State is identical after restore"), Sim.CaptureState() == SavedState);
+	TestEqual(TEXT("Bookkeeping is consistent after restore"), Join(Sim.Validate()), FString());
+	return true;
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// Performance: the loop to iterate on the save/restore cost.
+// -------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallPhysicsRollbackPerformanceTest, "Recall.Physics.Rollback.Performance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallPhysicsRollbackPerformanceTest::RunTest(const FString& Parameters)
+{
+	using namespace RecallTestSuite::PhysicsRollback;
+
+	constexpr int32 BodyCount = 10000;
+	constexpr int32 ChurnCount = 100;
+	constexpr int32 Iterations = 30;
+	constexpr double MaxMilliseconds = 1000.0; // Loose bound: only catches a pathological regression
+
+	FRecallTestPhysicsSimulation Sim;
+	const FInstancedStruct Shape = FInstancedStruct::Make<FJPRPhysicsCapsuleShape>();
+	for (int32 Index = 0; Index < BodyCount; ++Index)
+	{
+		Sim.SpawnBody(GridPosition(Index), Shape);
+	}
+	Sim.Step();
+
+	FRecallPhysicsSnapshot Snapshot;
+	TArray<double> SaveTimes, RestoreTimes, ChurnRestoreTimes;
+	for (int32 Iteration = 0; Iteration < Iterations; ++Iteration)
+	{
+		const double SaveStart = FPlatformTime::Seconds();
+		Sim.Tracker.Save(Sim, Snapshot);
+		SaveTimes.Add(FPlatformTime::Seconds() - SaveStart);
+		const TArray<float> SavedState = Sim.CaptureState();
+
+		Sim.Step();
+		const double RestoreStart = FPlatformTime::Seconds();
+		Sim.Restore(Snapshot);
+		RestoreTimes.Add(FPlatformTime::Seconds() - RestoreStart);
+		TestTrue(TEXT("State is identical after restore"), Sim.CaptureState() == SavedState);
+
+		// A rollback after a few frames of gameplay: bodies destroyed and created
+		const TArray<FRecallPhysicsBodyHandle> Handles = Sim.GetSortedHandles();
+		for (int32 Index = 0; Index < ChurnCount; ++Index)
+		{
+			Sim.ReleaseBody(Handles[(Index * 97) % Handles.Num()]);
+			Sim.SpawnBody(GridPosition(BodyCount + Index), Shape);
+		}
+		const double ChurnStart = FPlatformTime::Seconds();
+		Sim.Restore(Snapshot);
+		ChurnRestoreTimes.Add(FPlatformTime::Seconds() - ChurnStart);
+		TestTrue(TEXT("State is identical after restore with churn"), Sim.CaptureState() == SavedState);
+	}
+
+	// The median is not affected by the other programs that are running
+	auto GetMedianMs = [](TArray<double>& Times)
+	{
+		Times.Sort();
+		return Times[Times.Num() / 2] * 1000.0;
+	};
+	const double SaveMs = GetMedianMs(SaveTimes);
+	const double RestoreMs = GetMedianMs(RestoreTimes);
+	const double ChurnRestoreMs = GetMedianMs(ChurnRestoreTimes);
+	AddInfo(FString::Printf(TEXT("%d bodies, median: Save %.3f ms, Restore %.3f ms, Restore (%d destroyed/created) %.3f ms"),
+		BodyCount, SaveMs, RestoreMs, ChurnCount, ChurnRestoreMs));
+
+	TestTrue(TEXT("Save time"), SaveMs < MaxMilliseconds);
+	TestTrue(TEXT("Restore time"), RestoreMs < MaxMilliseconds);
+	TestTrue(TEXT("Churn restore time"), ChurnRestoreMs < MaxMilliseconds);
+	return Sim.NumFailedSpawns == 0;
 }
 
 // -------------------------------------------------------------------------------------------------------------

@@ -6,11 +6,48 @@
 
 #include "System/Physics/RecallPhysicsBodyTracker.h"
 
+#include "Algo/Sort.h"
 #include "Async/ParallelFor.h"
 #include "Physics/JPRPhysicsLayerDataAsset.h"
 #include "System/Physics/RecallPhysicsSnapshot.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogRecallPhysicsBodyTracker, Log, All);
+
+namespace Recall::Physics::Private
+{
+	void TakeBodySnapshot(const FRecallPhysicsBodyHandle& Handle, const FRecallPhysicsBodyRef& BodyRef, FJPRPhysicsBodySnapshot& OutSnapshot)
+	{
+		// Every member has to be written, the snapshot still has the values of another body.
+		OutSnapshot.Handle = Handle;
+		OutSnapshot.bEnabled = !ensure(BodyRef.Body.IsValid()) || BodyRef.Body->IsEnabled();
+		OutSnapshot.Entity = BodyRef.Entity;
+		OutSnapshot.Shape = BodyRef.Shape;
+		OutSnapshot.Params = BodyRef.Params;
+		OutSnapshot.bUseLayerOverride = BodyRef.LayerOverride.IsValid();
+		OutSnapshot.LayerOverride = OutSnapshot.bUseLayerOverride ? *BodyRef.LayerOverride : 0;
+		OutSnapshot.bUseMotionTypeOverride = BodyRef.MotionTypeOverride.IsValid();
+		OutSnapshot.MotionTypeOverride = OutSnapshot.bUseMotionTypeOverride ? *BodyRef.MotionTypeOverride : EJPRPhysicsMotionType::MAX;
+	}
+
+	/** True when the body does not have to be created again to restore the snapshot. */
+	bool IsSameBody(const FRecallPhysicsBodyRef& BodyRef, const FJPRPhysicsBodySnapshot& Snapshot)
+	{
+		const UScriptStruct* ShapeType = BodyRef.Shape.GetScriptStruct();
+		if (ShapeType != Snapshot.Shape.GetScriptStruct())
+		{
+			return false;
+		}
+
+		// The usual case, the snapshot was taken from this body: comparing the content is slow.
+		if (ShapeType != nullptr && BodyRef.Shape.GetMemory() == Snapshot.Shape.GetMemory())
+		{
+			return true;
+		}
+
+		return (ShapeType == nullptr || ShapeType->CompareScriptStruct(BodyRef.Shape.GetMemory(), Snapshot.Shape.GetMemory(), PPF_None))
+			&& BodyRef.Params == Snapshot.Params;
+	}
+}
 
 FRecallPhysicsBodyHandle FRecallPhysicsBodyTracker::AllocateHandle()
 {
@@ -37,6 +74,20 @@ void FRecallPhysicsBodyTracker::RegisterBody(const FRecallPhysicsBodyHandle& Han
 {
 	BodyRefMap.Add(Handle, MoveTemp(BodyRef));
 	BodyHandleMap.Add(Handle.SerialNumber, Handle);
+	ResetSortedBodies();
+}
+
+void FRecallPhysicsBodyTracker::ResetSortedBodies()
+{
+	SortedBodies.Reset();
+}
+
+void FRecallPhysicsBodyTracker::CreateBody(IRecallPhysicsBodyOps& Ops, const FMassEntityHandle& Entity, const FInstancedStruct& Shape,
+	const FConstSharedStruct& SharedShape, const FJPRPhysicsBodyParameters& Params, const bool bRestoreBody, const FRecallPhysicsBodyHandle& Handle)
+{
+	// Registered whatever the outcome, so a body Jolt refused still frees its handle on release.
+	TSharedPtr<FJPRPhysicsBody> Body = Ops.CreateBody(Handle.SerialNumber, Shape, Params);
+	RegisterBody(Handle, FRecallPhysicsBodyRef{ Entity, MoveTemp(Body), SharedShape, Params, bRestoreBody });
 }
 
 FRecallPhysicsBodyHandle FRecallPhysicsBodyTracker::CreateBody(IRecallPhysicsBodyOps& Ops, const FMassEntityHandle& Entity,
@@ -51,9 +102,7 @@ FRecallPhysicsBodyHandle FRecallPhysicsBodyTracker::CreateBody(IRecallPhysicsBod
 		}
 	}
 
-	// Registered whatever the outcome, so a body Jolt refused still frees its handle on release.
-	TSharedPtr<FJPRPhysicsBody> Body = Ops.CreateBody(Handle.SerialNumber, Shape, Params);
-	RegisterBody(Handle, FRecallPhysicsBodyRef{ Entity, MoveTemp(Body), Shape, Params, bRestoreBody });
+	CreateBody(Ops, Entity, Shape, FConstSharedStruct::Make(Shape.GetScriptStruct(), Shape.GetMemory()), Params, bRestoreBody, Handle);
 	return Handle;
 }
 
@@ -86,6 +135,7 @@ void FRecallPhysicsBodyTracker::ReleaseBody(IRecallPhysicsBodyOps& Ops, const FR
 	// This must stay before the BodyRefMap removal: callers may pass the key of BodyRefMap itself (e.g. while iterating
 	// it), which is destroyed along with its entry, so Handle must not be read once the entry is removed.
 	BodyHandleMap.Remove(Handle.SerialNumber);
+	ResetSortedBodies();
 
 	FRecallPhysicsBodyRef BodyRef;
 	if (BodyRefMap.RemoveAndCopyValue(Handle, BodyRef))
@@ -127,6 +177,8 @@ void FRecallPhysicsBodyTracker::ReleaseBodies(IRecallPhysicsBodyOps& Ops, const 
 	{
 		RemoveAttachedConstraints(Ops, [&HandleSet](const FRecallPhysicsBodyHandle& BodyHandle) { return HandleSet.Contains(BodyHandle); });
 	}
+
+	ResetSortedBodies();
 
 	TArray<uint32> AddedBodyIDs;
 	TArray<uint32> BodyIDs;
@@ -309,35 +361,6 @@ void FRecallPhysicsBodyTracker::ResetMotionType(IRecallPhysicsBodyOps& Ops, cons
 	}
 }
 
-FJPRPhysicsBodySnapshot FRecallPhysicsBodyTracker::TakeBodySnapshot(const FRecallPhysicsBodyHandle& Handle) const
-{
-	const FRecallPhysicsBodyRef& PhysicsBodyRef = BodyRefMap.FindChecked(Handle);
-
-	FJPRPhysicsBodySnapshot BodySnapshot;
-	BodySnapshot.Entity = PhysicsBodyRef.Entity;
-	BodySnapshot.Shape = PhysicsBodyRef.Shape;
-	BodySnapshot.Params = PhysicsBodyRef.Params;
-
-	if (ensure(PhysicsBodyRef.Body.IsValid()))
-	{
-		BodySnapshot.bEnabled = PhysicsBodyRef.Body->IsEnabled();
-	}
-
-	if (PhysicsBodyRef.LayerOverride.IsValid())
-	{
-		BodySnapshot.bUseLayerOverride = true;
-		BodySnapshot.LayerOverride = *PhysicsBodyRef.LayerOverride.Get();
-	}
-
-	if (PhysicsBodyRef.MotionTypeOverride.IsValid())
-	{
-		BodySnapshot.bUseMotionTypeOverride = true;
-		BodySnapshot.MotionTypeOverride = *PhysicsBodyRef.MotionTypeOverride.Get();
-	}
-
-	return BodySnapshot;
-}
-
 TArray<FRecallPhysicsBodyHandle> FRecallPhysicsBodyTracker::GetHandlesSortedBySerialNumber() const
 {
 	TArray<FRecallPhysicsBodyHandle> BodyHandles;
@@ -349,17 +372,25 @@ TArray<FRecallPhysicsBodyHandle> FRecallPhysicsBodyTracker::GetHandlesSortedBySe
 	return BodyHandles;
 }
 
-TArray<TSharedPtr<FJPRPhysicsBody>> FRecallPhysicsBodyTracker::GetBodiesSortedBySerialNumber() const
+const TArray<TSharedPtr<FJPRPhysicsBody>>& FRecallPhysicsBodyTracker::GetBodiesSortedBySerialNumber() const
 {
-	const TArray<FRecallPhysicsBodyHandle> BodyHandles = GetHandlesSortedBySerialNumber();
-
-	TArray<TSharedPtr<FJPRPhysicsBody>> Bodies;
-	Bodies.Reserve(BodyHandles.Num());
-	for (const FRecallPhysicsBodyHandle& BodyHandle : BodyHandles)
+	if (SortedBodies.IsEmpty() && !BodyRefMap.IsEmpty())
 	{
-		Bodies.Add(BodyRefMap.FindChecked(BodyHandle).Body);
+		TArray<TPair<uint32, const TSharedPtr<FJPRPhysicsBody>*>> Bodies;
+		Bodies.Reserve(BodyRefMap.Num());
+		for (const TPair<FRecallPhysicsBodyHandle, FRecallPhysicsBodyRef>& BodyRefPair : BodyRefMap)
+		{
+			Bodies.Emplace(BodyRefPair.Key.SerialNumber, &BodyRefPair.Value.Body);
+		}
+		Algo::SortBy(Bodies, [](const TPair<uint32, const TSharedPtr<FJPRPhysicsBody>*>& Body) { return Body.Key; });
+
+		SortedBodies.Reserve(Bodies.Num());
+		for (const TPair<uint32, const TSharedPtr<FJPRPhysicsBody>*>& Body : Bodies)
+		{
+			SortedBodies.Add(*Body.Value);
+		}
 	}
-	return Bodies;
+	return SortedBodies;
 }
 
 void FRecallPhysicsBodyTracker::Save(IRecallPhysicsBodyOps& Ops, FRecallPhysicsSnapshot& OutSnapshot) const
@@ -373,14 +404,14 @@ void FRecallPhysicsBodyTracker::Save(IRecallPhysicsBodyOps& Ops, FRecallPhysicsS
 			{
 			case 0: // Save State
 			{
-				OutSnapshot.Data = Ops.SaveState(GetBodiesSortedBySerialNumber());
+				Ops.SaveState(GetBodiesSortedBySerialNumber(), OutSnapshot.Data);
 			}
 			break;
 
 			case 1: // Save Bodies
 			{
-				OutSnapshot.Bodies.Reserve(BodyRefMap.Num());
-
+				// The body snapshots of the previous save are overwritten, so their memory is reused.
+				int32 BodyCount = 0;
 				for (const TPair<FRecallPhysicsBodyHandle, FRecallPhysicsBodyRef>& PhysicsBodyRef : BodyRefMap)
 				{
 					if (!PhysicsBodyRef.Value.bRestoreBody)
@@ -388,9 +419,14 @@ void FRecallPhysicsBodyTracker::Save(IRecallPhysicsBodyOps& Ops, FRecallPhysicsS
 						continue;
 					}
 
-					const FJPRPhysicsBodySnapshot BodySnapshot = TakeBodySnapshot(PhysicsBodyRef.Key);
-					OutSnapshot.Bodies.Add(PhysicsBodyRef.Key, BodySnapshot);
+					if (BodyCount == OutSnapshot.Bodies.Num())
+					{
+						OutSnapshot.Bodies.AddDefaulted();
+					}
+					Recall::Physics::Private::TakeBodySnapshot(PhysicsBodyRef.Key, PhysicsBodyRef.Value, OutSnapshot.Bodies[BodyCount]);
+					BodyCount++;
 				}
+				OutSnapshot.Bodies.SetNum(BodyCount, EAllowShrinking::No);
 			}
 			break;
 
@@ -413,41 +449,37 @@ void FRecallPhysicsBodyTracker::Restore(IRecallPhysicsBodyOps& Ops, const FRecal
 	TSet<FRecallPhysicsConstrainHandle> NewConstrains = InData.Constrains;
 	const TSet<FRecallPhysicsConstrainHandle> OldConstrains = ConstrainRefs;
 
-	TSet<FRecallPhysicsBodyHandle> NewHandles;
-	InData.Bodies.GetKeys(NewHandles);
+	// Keep the existing bodies that did not change, only their state is restored.
+	const uint32 RestoreID = ++LastRestoreID;
+	TArray<int32> BodyIndicesToCreate;
+	for (int32 BodyIndex = 0; BodyIndex < InData.Bodies.Num(); ++BodyIndex)
+	{
+		const FJPRPhysicsBodySnapshot& BodySnapshot = InData.Bodies[BodyIndex];
+		FRecallPhysicsBodyRef* BodyRef = BodyRefMap.Find(BodySnapshot.Handle);
+		checkf(BodyRef == nullptr || BodyRef->bRestoreBody,
+			TEXT("%hs Should not save bodies that must not be restored"), __FUNCTION__);
 
-	TArray<FRecallPhysicsBodyHandle> OldHandles;
-	BodyRefMap.GenerateKeyArray(OldHandles);
+		if (BodyRef != nullptr && Recall::Physics::Private::IsSameBody(*BodyRef, BodySnapshot))
+		{
+			BodyRef->RestoreID = RestoreID;
+		}
+		else
+		{
+			BodyIndicesToCreate.Add(BodyIndex);
+		}
+	}
 
 	// Bodies to destroy. They are only released after the stale constrains are gone, see below.
 	TSet<FRecallPhysicsBodyHandle> ReleasedHandles;
 	TArray<FRecallPhysicsBodyHandle> HandlesToRelease;
-
-	for (const FRecallPhysicsBodyHandle& OldHandle : OldHandles)
+	for (const TPair<FRecallPhysicsBodyHandle, FRecallPhysicsBodyRef>& BodyRefPair : BodyRefMap)
 	{
 		// No need to take care of static bodies since they are not saved.
-		const FRecallPhysicsBodyRef& OldBodyRef = BodyRefMap[OldHandle];
-		if (!OldBodyRef.bRestoreBody)
+		if (BodyRefPair.Value.bRestoreBody && BodyRefPair.Value.RestoreID != RestoreID)
 		{
-			checkf(!NewHandles.Contains(OldHandle),
-				TEXT("%hs Should not save bodies that must not be restored"), __FUNCTION__);
-			continue;
+			HandlesToRelease.Add(BodyRefPair.Key);
+			ReleasedHandles.Add(BodyRefPair.Key);
 		}
-
-		// Keep existing bodies so they can be restored.
-		if (NewHandles.Contains(OldHandle))
-		{
-			const FJPRPhysicsBodySnapshot& NewBodySnapshot = InData.Bodies[OldHandle];
-			if (NewBodySnapshot.Shape == OldBodyRef.Shape && NewBodySnapshot.Params == OldBodyRef.Params)
-			{
-				NewHandles.Remove(OldHandle);
-				continue;
-			}
-		}
-
-		// Destroy non-existing bodies
-		HandlesToRelease.Add(OldHandle);
-		ReleasedHandles.Add(OldHandle);
 	}
 
 	// Release deprecated constrains. The Jolt constraint has to be removed as well, not only our reference, and
@@ -472,24 +504,27 @@ void FRecallPhysicsBodyTracker::Restore(IRecallPhysicsBodyOps& Ops, const FRecal
 	}
 
 	// Create non-existing bodies
-	for (const FRecallPhysicsBodyHandle& NewHandle : NewHandles)
+	for (const int32 BodyIndex : BodyIndicesToCreate)
 	{
-		check(NewHandle.IsValid());
-		const FJPRPhysicsBodySnapshot& BodySnapshot = InData.Bodies[NewHandle];
+		const FJPRPhysicsBodySnapshot& BodySnapshot = InData.Bodies[BodyIndex];
+		check(BodySnapshot.Handle.IsValid());
+
+		FInstancedStruct Shape;
+		Shape.InitializeAs(BodySnapshot.Shape.GetScriptStruct(), BodySnapshot.Shape.GetMemory());
+
 		// Bodies of static entities are never saved, so every restored body is restorable.
-		CreateBody(Ops, BodySnapshot.Entity, BodySnapshot.Shape, BodySnapshot.Params, /*bRestoreBody*/ true, NewHandle);
+		CreateBody(Ops, BodySnapshot.Entity, Shape, BodySnapshot.Shape, BodySnapshot.Params, /*bRestoreBody*/ true, BodySnapshot.Handle);
+		BodyRefMap.FindChecked(BodySnapshot.Handle).RestoreID = RestoreID;
 	}
 
 	// Re-apply body settings
-	for (const TPair<FRecallPhysicsBodyHandle, FJPRPhysicsBodySnapshot>& RestorePair : InData.Bodies)
+	for (const FJPRPhysicsBodySnapshot& BodySnapshot : InData.Bodies)
 	{
-		const FRecallPhysicsBodyHandle& Handle = RestorePair.Key;
+		const FRecallPhysicsBodyHandle& Handle = BodySnapshot.Handle;
 
 		const FRecallPhysicsBodyRef& BodyRef = BodyRefMap.FindChecked(Handle);
 		const TSharedPtr<FJPRPhysicsBody>& Body = BodyRef.Body;
 		check(Body.IsValid());
-
-		const FJPRPhysicsBodySnapshot& BodySnapshot = RestorePair.Value;
 
 		if (BodySnapshot.bEnabled)
 		{

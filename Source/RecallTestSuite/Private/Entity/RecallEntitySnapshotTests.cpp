@@ -888,6 +888,41 @@ bool FRecallEntityTrackerRegistryTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallEntityFreeIndexOrderTest, "Recall.Entity.FreeIndexOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRecallEntityFreeIndexOrderTest::RunTest(const FString& Parameters)
+{
+	// The freed entity indices have to be reused in the same order on every client, whatever the order they were freed in
+	FEntityTestScene Scene(MakeUnique<FEntityTestMassBackend>(0));
+	IRecallEntityManagerOps& Ops = Scene.Ops();
+	FRandomStream Random(42);
+
+	TArray<FMassEntityHandle> Entities = Scene.Create(Scene.ArchB, Scene.NoShared, 200);
+	for (int32 Index = Entities.Num() - 1; Index > 0; Index--)
+	{
+		Entities.Swap(Index, Random.RandRange(0, Index));
+	}
+
+	TArray<int32> FreedIndices;
+	for (int32 Index = 0; Index < 150; Index++)
+	{
+		FreedIndices.Add(Entities[Index].Index);
+		Ops.DestroyEntity(Entities[Index]);
+	}
+	FreedIndices.Sort();
+
+	for (const int32 FreedIndex : FreedIndices)
+	{
+		const FMassEntityHandle Entity = Ops.ReserveEntity();
+		if (!TestEqual(TEXT("Smallest free index first"), Entity.Index, FreedIndex))
+		{
+			break;
+		}
+	}
+	return true;
+}
+
 //----------------------------------------------------------------------//
 // Performance: the loop to iterate on the save/restore cost
 //----------------------------------------------------------------------//
@@ -898,7 +933,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRecallEntitySnapshotPerformanceTest, "Recall.E
 bool FRecallEntitySnapshotPerformanceTest::RunTest(const FString& Parameters)
 {
 	constexpr int32 EntityCount = 10000;
-	constexpr int32 Iterations = 10;
+	constexpr int32 Iterations = 50;
 	constexpr int32 ChurnCount = EntityCount / 10;
 	constexpr double MaxMilliseconds = 1000.0; // Loose bound: only catches a pathological regression
 
@@ -916,16 +951,16 @@ bool FRecallEntitySnapshotPerformanceTest::RunTest(const FString& Parameters)
 		}
 
 		FRecallEntityManagerSnapshot Snapshot;
-		double SaveSeconds = 0.0, RestoreSeconds = 0.0, ChurnRestoreSeconds = 0.0;
+		TArray<double> SaveTimes, RestoreTimes, ChurnRestoreTimes;
 		for (int32 Iteration = 0; Iteration < Iterations; Iteration++)
 		{
 			const double SaveStart = FPlatformTime::Seconds();
 			Scene.Tracker.Save(Ops, Snapshot);
-			SaveSeconds += FPlatformTime::Seconds() - SaveStart;
+			SaveTimes.Add(FPlatformTime::Seconds() - SaveStart);
 
 			const double RestoreStart = FPlatformTime::Seconds();
 			Scene.Tracker.Restore(Ops, Snapshot);
-			RestoreSeconds += FPlatformTime::Seconds() - RestoreStart;
+			RestoreTimes.Add(FPlatformTime::Seconds() - RestoreStart);
 
 			// A rollback after a few frames of gameplay: entities destroyed and created
 			for (int32 Index = 0; Index < ChurnCount; Index++)
@@ -941,13 +976,19 @@ bool FRecallEntitySnapshotPerformanceTest::RunTest(const FString& Parameters)
 
 			const double ChurnStart = FPlatformTime::Seconds();
 			Scene.Tracker.Restore(Ops, Snapshot);
-			ChurnRestoreSeconds += FPlatformTime::Seconds() - ChurnStart;
+			ChurnRestoreTimes.Add(FPlatformTime::Seconds() - ChurnStart);
 		}
 
-		const double SaveMs = SaveSeconds * 1000.0 / Iterations;
-		const double RestoreMs = RestoreSeconds * 1000.0 / Iterations;
-		const double ChurnRestoreMs = ChurnRestoreSeconds * 1000.0 / Iterations;
-		AddInfo(FString::Printf(TEXT("[%s] %d entities: Save %.3f ms, Restore (no change) %.3f ms, Restore (%d destroyed/created) %.3f ms"),
+		// The median is not affected by the other programs that are running
+		auto GetMedianMs = [](TArray<double>& Times)
+		{
+			Times.Sort();
+			return Times[Times.Num() / 2] * 1000.0;
+		};
+		const double SaveMs = GetMedianMs(SaveTimes);
+		const double RestoreMs = GetMedianMs(RestoreTimes);
+		const double ChurnRestoreMs = GetMedianMs(ChurnRestoreTimes);
+		AddInfo(FString::Printf(TEXT("[%s] %d entities, median: Save %.3f ms, Restore (no change) %.3f ms, Restore (%d destroyed/created) %.3f ms"),
 			Scene.Backend->GetName(), EntityCount, SaveMs, RestoreMs, ChurnCount, ChurnRestoreMs));
 
 		TestTrue(Scene.Name(TEXT("Save time")), SaveMs < MaxMilliseconds);

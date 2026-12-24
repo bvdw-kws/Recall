@@ -7,9 +7,11 @@
 
 #include "RecallHUD_InGame.h"
 
+#include "CommonUIExtensions.h"
 #include "DrawDebugHelpers.h"
 #include "ExtendedPrimaryGameLayoutTypes.h"
 #include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "RecallFrontendUtils.h"
 #include "PrimaryGameLayout.h"
 #include "System/Simulation/RecallSimulationControllerInterface.h"
@@ -20,6 +22,13 @@ void ARecallHUD_InGame::PostInitializeComponents()
 	Super::PostInitializeComponents();
 
 	SimulationController = Recall::Frontend::Utils::Get<IRecallSimulationControllerInterface>(this);
+}
+
+void ARecallHUD_InGame::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	RemoveHUDWidget();
+
+	Super::EndPlay(EndPlayReason);
 }
 
 void ARecallHUD_InGame::DrawHUD()
@@ -77,7 +86,7 @@ void ARecallHUD_InGame::PushHUDWidget(const TSoftClassPtr<class UCommonActivatab
 	
 	if (UPrimaryGameLayout* RootLayout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayerController()))
 	{
-		RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(TAG_UI_LAYER_GAMELAYER, true, HUDWidgetClass,
+		HUDWidgetLoadHandle = RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(TAG_UI_LAYER_GAMELAYER, true, HUDWidgetClass,
 			[this](EAsyncWidgetLayerState State, UCommonActivatableWidget* Widget) {
 				if (IsValid(Widget) && State == EAsyncWidgetLayerState::AfterPush)
 				{
@@ -91,13 +100,14 @@ void ARecallHUD_InGame::RemoveHUDWidget()
 {
 	if (HUDWidget.IsValid())
 	{
-		HUDWidget->DeactivateWidget();
-		HUDWidget.Reset();
+		// DeactivateWidget() is ignored while another widget (notification...) covers the HUD
+		UCommonUIExtensions::PopContentFromLayer(HUDWidget.Get());
 	}
-	
-	if (HUDWidget.IsValid())
+	else if (HUDWidgetLoadHandle.IsValid())
 	{
-		HUDWidget->RemoveFromParent();
-		HUDWidget.Reset();
+		HUDWidgetLoadHandle->CancelHandle();
 	}
+
+	HUDWidget.Reset();
+	HUDWidgetLoadHandle.Reset();
 }

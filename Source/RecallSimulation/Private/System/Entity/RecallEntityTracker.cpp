@@ -11,6 +11,12 @@
 #include "System/Entity/RecallEntityManagerOps.h"
 #include "System/Entity/Snapshot/RecallEntitySnapshotTypes.h"
 
+namespace Recall::Entity
+{
+	/** Copying an entity is short, do not wake up a thread for a few of them. */
+	static constexpr int32 EntitiesPerBatch = 8;
+}
+
 //----------------------------------------------------------------------//
 // Snapshot
 //----------------------------------------------------------------------//
@@ -101,6 +107,22 @@ void FRecallEntityTracker::SaveEntities(IRecallEntityManagerOps& Ops, FRecallEnt
 		}
 	}
 
+	// Building the composition of an archetype from its types is slow, and it never changes
+	TArray<TOptional<FRecallArchetypeCompositionSnapshot>>& ArchetypeCompositions = SaveCache.ArchetypeCompositions;
+	for (const FRecallArchetypeId ArchetypeId : ArchetypeIds)
+	{
+		if (!ArchetypeCompositions.IsValidIndex(ArchetypeId))
+		{
+			ArchetypeCompositions.SetNum(ArchetypeId + 1);
+		}
+
+		TOptional<FRecallArchetypeCompositionSnapshot>& Composition = ArchetypeCompositions[ArchetypeId];
+		if (!Composition.IsSet())
+		{
+			Composition.Emplace().Set(Ops.GetArchetypeComposition(ArchetypeId));
+		}
+	}
+
 	// Save our entities by using the cache as reference.
 	OutSnapshot.ArchetypeSnapshots.SetNum(ArchetypeIds.Num());
 
@@ -136,7 +158,7 @@ void FRecallEntityTracker::SaveArchetype(const IRecallEntityManagerOps& Ops, FRe
 
 	const int32 ChunkCount = Ops.GetArchetypeChunkCount(ArchetypeId);
 
-	OutArchetypeSnapshot.Composition.Set(Ops.GetArchetypeComposition(ArchetypeId));
+	OutArchetypeSnapshot.Composition = SaveCache.ArchetypeCompositions[ArchetypeId].GetValue();
 	OutArchetypeSnapshot.ChunkSnapshots.SetNum(ChunkCount);
 
 	struct FRecallMutableEntityCache
@@ -198,14 +220,11 @@ void FRecallEntityTracker::SaveArchetype(const IRecallEntityManagerOps& Ops, FRe
 
 	TArray<FRecallChunkSnapshot>& ChunkSnapshots = OutArchetypeSnapshot.ChunkSnapshots;
 
-	// Copying an entity is short, do not wake up a thread for a few of them.
-	constexpr int32 EntitiesPerBatch = 8;
-
 	// Scope around the whole ParallelFor, never per entity.
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Save_GetEntityData);
 	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Save_GetEntityData);
 
-	ParallelFor(TEXT("URecallEntitySubsystem::Save_GetEntityData ParallelFor"), MutableEntities.Num(), EntitiesPerBatch, [&Ops, &MutableEntities, &ChunkSnapshots](int32 Index)
+	ParallelFor(TEXT("URecallEntitySubsystem::Save_GetEntityData ParallelFor"), MutableEntities.Num(), Recall::Entity::EntitiesPerBatch, [&Ops, &MutableEntities, &ChunkSnapshots](int32 Index)
 		{
 			const FRecallMutableEntityCache& MutableEntity = MutableEntities[Index];
 
@@ -308,6 +327,10 @@ void FRecallEntityTracker::PrepareMutableEntities(IRecallEntityManagerOps& Ops, 
 
 	Ops.GetEntityLocations(OldEntities, /*bWithIndices*/ false);
 
+	// Entities of the same archetype are often contiguous, so remember the last archetype to skip the map lookup.
+	FRecallArchetypeId LastArchetypeId = INDEX_NONE;
+	FRecallArchetypeRestoreCache* ArchetypeCache = nullptr;
+
 	for (const FRecallEntityLocation& OldEntityLocation : OldEntities)
 	{
 		const FMassEntityHandle& OldEntity = OldEntityLocation.Entity;
@@ -325,10 +348,15 @@ void FRecallEntityTracker::PrepareMutableEntities(IRecallEntityManagerOps& Ops, 
 		else
 		{
 			// Look for an existing archetype from the snapshot
-			const TSharedPtr<FRecallArchetypeRestoreCache> ArchetypeCache = ArchetypeRestoreMap.FindRef(OldEntityLocation.ArchetypeId);
+			if (LastArchetypeId == INDEX_NONE || OldEntityLocation.ArchetypeId != LastArchetypeId)
+			{
+				LastArchetypeId = OldEntityLocation.ArchetypeId;
+				const TSharedPtr<FRecallArchetypeRestoreCache>* ArchetypeCachePtr = ArchetypeRestoreMap.Find(LastArchetypeId);
+				ArchetypeCache = ArchetypeCachePtr != nullptr ? ArchetypeCachePtr->Get() : nullptr;
+			}
 
 			// Archetype has changed
-			if (!ArchetypeCache.IsValid() || !ensure(ArchetypeCache->ArchetypeSnapshotIndex != INDEX_NONE))
+			if (ArchetypeCache == nullptr || !ensure(ArchetypeCache->ArchetypeSnapshotIndex != INDEX_NONE))
 			{
 				Ops.DestroyEntity(OldEntity);
 			}
@@ -360,12 +388,12 @@ static void CheckIfEntityStillExists(const IRecallEntityManagerOps& Ops, FRecall
 	{
 		const FRecallChunkSnapshot& ChunkSnapshot = EntityCache.ArchetypeSnapshot->ChunkSnapshots[EntityCache.ChunkIndex];
 		const TArray<FRecallEntitySnapshot>& EntitySnapshots = ChunkSnapshot.EntitySnapshots;
-		EntityCache.bStillExists = EntitySnapshots.ContainsByPredicate(
-			[&Entity, &EntityCache](const FRecallEntitySnapshot& EntitySnapshot)
-		{
-			return EntitySnapshot.AbsoluteIndex == EntityCache.AbsoluteIndex
-				&& EntitySnapshot.Entity == Entity;
-		});
+
+		// The entities of a chunk are contiguous, so the place in the archetype gives the place in the snapshot
+		const int32 SnapshotIndex = EntitySnapshots.Num() > 0 ? EntityCache.AbsoluteIndex - EntitySnapshots[0].AbsoluteIndex : INDEX_NONE;
+		EntityCache.bStillExists = EntitySnapshots.IsValidIndex(SnapshotIndex)
+			&& EntitySnapshots[SnapshotIndex].AbsoluteIndex == EntityCache.AbsoluteIndex
+			&& EntitySnapshots[SnapshotIndex].Entity == Entity;
 	}
 	else
 	{
@@ -393,8 +421,6 @@ void FRecallEntityTracker::PrepareArchetypeRestoreCache(FCriticalSection& Entity
 			return lEntity.AbsoluteIndex < rEntity.AbsoluteIndex;
 		}
 	);
-
-	TSet<int32>& ExistingEntityAbsoluteIndices = ArchetypeRestoreCache.ExistingEntityAbsoluteIndices;
 
 	int32 PreviousChunkIndex = INDEX_NONE;
 	bool bDirtyChunk = false;
@@ -468,7 +494,9 @@ void FRecallEntityTracker::PrepareArchetypeRestoreCache(FCriticalSection& Entity
 #endif
 		{
 			check(EntityCache.ChunkIndex == PreviousChunkIndex);
-			ExistingEntityAbsoluteIndices.Add(EntityCache.AbsoluteIndex);
+#if WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
+			ArchetypeRestoreCache.ExistingEntityAbsoluteIndices.Add(EntityCache.AbsoluteIndex);
+#endif // WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
 		}
 		else
 		{
@@ -495,9 +523,10 @@ void FRecallEntityTracker::ReserveRestoreEntities(IRecallEntityManagerOps& Ops, 
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_Entity_Restore_ReserveEntities);
 	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Restore_ReserveEntities);
 
-	TMap<int32, FMassEntityHandle>& ReservedEntities = RestoreCache.ReservedEntities;
-	const TArray<TSharedPtr<FRecallArchetypeRestoreCache>>& ArchetypeRestoreCaches = RestoreCache.ArchetypeRestoreCaches;
+	TArray<FMassEntityHandle>& ReservedEntities = RestoreCache.ReservedEntities;
+	ReservedEntities.SetNum(Snapshot.LastEntityIndex + 1, EAllowShrinking::No);
 
+	// The entities kept are not free, so only the ones to recreate and the unused ones are reserved
 	int32 LastEntityIndex = INDEX_NONE;
 	while (LastEntityIndex < Snapshot.LastEntityIndex)
 	{
@@ -507,27 +536,11 @@ void FRecallEntityTracker::ReserveRestoreEntities(IRecallEntityManagerOps& Ops, 
 			TEXT("%hs Entities should be ordered"), __FUNCTION__);
 
 		LastEntityIndex = NewEntity.Index;
-		ReservedEntities.Add(NewEntity.Index, NewEntity);
-	}
-
-	// Assign reserved entities to each archetype cache
-	for (int32 ArchetypeIndex = 0; ArchetypeIndex < Snapshot.ArchetypeSnapshots.Num(); ArchetypeIndex++)
-	{
-		const FRecallArchetypeSnapshot& ArchetypeSnapshot = Snapshot.ArchetypeSnapshots[ArchetypeIndex];
-		FRecallArchetypeRestoreCache& ArchetypeRestoreCache = *ArchetypeRestoreCaches[ArchetypeIndex];
-
-		// Reserve entities that will be restored
-		for (const FRecallChunkSnapshot& ChunkSnapshot : ArchetypeSnapshot.ChunkSnapshots)
+		if (!ReservedEntities.IsValidIndex(LastEntityIndex))
 		{
-			for (const FRecallEntitySnapshot& EntitySnapshot : ChunkSnapshot.EntitySnapshots)
-			{
-				if (EntitySnapshot.bMutable && !ArchetypeRestoreCache.ExistingEntityAbsoluteIndices.Contains(EntitySnapshot.AbsoluteIndex))
-				{
-					ArchetypeRestoreCache.ReservedEntities.Add(EntitySnapshot.Entity.Index,
-						ReservedEntities.FindAndRemoveChecked(EntitySnapshot.Entity.Index));
-				}
-			}
+			ReservedEntities.SetNum(LastEntityIndex + 1, EAllowShrinking::No);
 		}
+		ReservedEntities[LastEntityIndex] = NewEntity;
 	}
 }
 
@@ -556,12 +569,14 @@ static void ValidateRestoredEntity(const IRecallEntityManagerOps& Ops,
 #endif // WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
 
 void FRecallEntityTracker::RestoreArchetypeEntities(IRecallEntityManagerOps& Ops, const FRecallArchetypeSnapshot& ArchetypeSnapshot,
-	FRecallArchetypeRestoreCache& ArchetypeRestoreCache) const
+	FRecallArchetypeRestoreCache& ArchetypeRestoreCache)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Restore_Archetype);
 
 	const FRecallArchetypeId ArchetypeId = ArchetypeRestoreCache.ArchetypeId;
 	TArray<FMassEntityHandle>& EntitiesToBuild = ArchetypeRestoreCache.EntitiesToBuild;
+	TArray<const FRecallEntitySnapshot*>& EntitiesToRestore = ArchetypeRestoreCache.EntitiesToRestore;
+	TArray<FMassEntityHandle>& ReservedEntities = RestoreCache.ReservedEntities;
 
 	for (int32 ChunkIndex = 0; ChunkIndex < ArchetypeSnapshot.ChunkSnapshots.Num(); ChunkIndex++)
 	{
@@ -588,51 +603,58 @@ void FRecallEntityTracker::RestoreArchetypeEntities(IRecallEntityManagerOps& Ops
 			}
 
 			const FMassEntityHandle& OldEntity = EntitySnapshot.Entity;
-			FMassEntityHandle NewEntity;
-			if (ArchetypeRestoreCache.ReservedEntities.RemoveAndCopyValue(OldEntity.Index, NewEntity))
+			FMassEntityHandle& ReservedEntity = ReservedEntities[OldEntity.Index];
+			if (ReservedEntity.IsSet())
 			{
-				Ops.RestoreEntitySerialNumber(NewEntity, OldEntity.SerialNumber);
-				EntitiesToBuild.Add(NewEntity);
+				Ops.RestoreEntitySerialNumber(ReservedEntity, OldEntity.SerialNumber);
+				EntitiesToBuild.Add(ReservedEntity);
+				ReservedEntity.Reset();
 			}
+
+			EntitiesToRestore.Add(&EntitySnapshot);
 		}
 
 		Ops.BuildEntities(ArchetypeId, ChunkIndex, ChunkSnapshot.SharedFragmentValues, EntitiesToBuild);
 
+#if WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
 		for (const FRecallEntitySnapshot& EntitySnapshot : ChunkSnapshot.EntitySnapshots)
 		{
-			if (!EntitySnapshot.bMutable)
+			if (EntitySnapshot.bMutable)
 			{
-				continue;
+				const bool bIsExisting = ArchetypeRestoreCache.ExistingEntityAbsoluteIndices.Contains(EntitySnapshot.AbsoluteIndex);
+				ValidateRestoredEntity(Ops, ArchetypeId, ArchetypeRestoreCache.ExistingEntityAbsoluteIndices,
+					EntitySnapshot, ChunkIndex, EntitySnapshot.Entity, bIsExisting);
 			}
-
-#if WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
-			const bool bIsExisting = ArchetypeRestoreCache.ExistingEntityAbsoluteIndices.Contains(EntitySnapshot.AbsoluteIndex);
-			ValidateRestoredEntity(Ops, ArchetypeId, ArchetypeRestoreCache.ExistingEntityAbsoluteIndices,
-				EntitySnapshot, ChunkIndex, EntitySnapshot.Entity, bIsExisting);
+		}
 #endif // WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
+	}
 
+	// Every entity is at its place, they can be written in parallel
+	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Restore_SetEntityData);
+
+	ParallelFor(TEXT("URecallEntitySubsystem::Restore_SetEntityData ParallelFor"), EntitiesToRestore.Num(), Recall::Entity::EntitiesPerBatch,
+		[&Ops, &EntitiesToRestore](int32 Index)
+		{
+			const FRecallEntitySnapshot& EntitySnapshot = *EntitiesToRestore[Index];
 			Ops.SetEntityFragments(EntitySnapshot.Entity, EntitySnapshot.FragmentInstanceList);
 		}
-	}
+	);
 }
 
 void FRecallEntityTracker::ReleaseReservedEntities(IRecallEntityManagerOps& Ops)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(URecallEntitySubsystem::Restore_ReleaseReservedEntities);
 
-	// Entities reserved for an archetype but not rebuilt
-	for (const TSharedPtr<FRecallArchetypeRestoreCache>& ArchetypeRestoreCache : RestoreCache.ArchetypeRestoreCaches)
+	// Entity indices that are not used in the snapshot. The free indices are ordered from the last one to the first one,
+	// so releasing in the same order never has to move them.
+	TArray<FMassEntityHandle>& ReservedEntities = RestoreCache.ReservedEntities;
+	for (int32 EntityIndex = ReservedEntities.Num() - 1; EntityIndex >= 0; EntityIndex--)
 	{
-		for (const TPair<int32, FMassEntityHandle>& ReservedEntity : ArchetypeRestoreCache->ReservedEntities)
+		const FMassEntityHandle& ReservedEntity = ReservedEntities[EntityIndex];
+		if (ReservedEntity.IsSet())
 		{
-			Ops.ReleaseReservedEntity(ReservedEntity.Value);
+			Ops.ReleaseReservedEntity(ReservedEntity);
 		}
-	}
-
-	// Entity indices that are not used in the snapshot
-	for (const TPair<int32, FMassEntityHandle>& ReservedEntity : RestoreCache.ReservedEntities)
-	{
-		Ops.ReleaseReservedEntity(ReservedEntity.Value);
 	}
 }
 

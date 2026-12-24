@@ -175,9 +175,9 @@ namespace RecallTestPhysics
 			JPR::PhysicsWorld::RemoveAndDestroyBodies(*PhysicsSystem, AddedBodyIDs, BodyIDs);
 		}
 
-		TArray<uint8> SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& InBodies) const
+		void SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& InBodies, TArray<uint8>& OutStateData) const
 		{
-			return JPR::PhysicsWorld::SaveState(*PhysicsSystem, InBodies);
+			JPR::PhysicsWorld::SaveState(*PhysicsSystem, InBodies, OutStateData);
 		}
 
 		bool RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& InBodies) const

@@ -42,6 +42,8 @@ struct FRecallEntitySaveCacheManager
 	TMap<FRecallArchetypeId, FRecallArchetypeSaveCache> ArchetypeCacheMap;
 	/** Archetypes in the order of the snapshot: first encountered by entity index. */
 	TArray<FRecallArchetypeId> ArchetypeIds;
+	/** Composition of every archetype saved so far, by archetype ID. Never reset: it cannot change. */
+	TArray<TOptional<FRecallArchetypeCompositionSnapshot>> ArchetypeCompositions;
 
 	void ResetCache()
 	{
@@ -77,8 +79,11 @@ struct FRecallArchetypeRestoreCache
 	const FRecallArchetypeSnapshot* ArchetypeSnapshot = nullptr;
 	int32 ArchetypeSnapshotIndex = INDEX_NONE;
 	TArray<FRecallEntityRestoreMutableCache> MutableEntities;
+#if WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
 	TSet<int32> ExistingEntityAbsoluteIndices;
-	TMap<int32, FMassEntityHandle> ReservedEntities;
+#endif // WITH_RECALL_ENTITY_SNAPSHOT_DEBUG
+	/** Every mutable entity of the snapshot, to restore their fragments once they are all built. */
+	TArray<const FRecallEntitySnapshot*> EntitiesToRestore;
 	/** Per chunk scratch: the reserved entities to build, in snapshot order. */
 	TArray<FMassEntityHandle> EntitiesToBuild;
 };
@@ -88,7 +93,8 @@ struct FRecallEntityRestoreCacheManager
 	TArray<FRecallEntityLocation> EntityLocations;
 	TMap<FRecallArchetypeId, TSharedPtr<FRecallArchetypeRestoreCache>> ArchetypeRestoreMap;
 	TArray<TSharedPtr<FRecallArchetypeRestoreCache>> ArchetypeRestoreCaches;
-	TMap<int32, FMassEntityHandle> ReservedEntities;
+	/** By entity index, unset when the entity index is not reserved. Archetypes only access their own entities. */
+	TArray<FMassEntityHandle> ReservedEntities;
 
 	void ResetCache()
 	{

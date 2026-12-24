@@ -11,7 +11,7 @@
 #include "Physics/RecallPhysicsBodyHandle.h"
 #include "Physics/RecallPhysicsConstrainHandle.h"
 #include "Physics/RecallPhysicsTypes.h"
-#include "StructUtils/InstancedStruct.h"
+#include "StructUtils/SharedStruct.h"
 
 #include "RecallPhysicsSnapshot.generated.h"
 
@@ -23,13 +23,17 @@ struct FJPRPhysicsBodySnapshot
 	GENERATED_BODY()
 
 	UPROPERTY(VisibleAnywhere)
+	FRecallPhysicsBodyHandle Handle;
+
+	UPROPERTY(VisibleAnywhere)
 	bool bEnabled{ true };
 
 	UPROPERTY(VisibleAnywhere)
 	FMassEntityHandle Entity;
 
+	/** Shared with the body, a shape never changes once its body is created. */
 	UPROPERTY(VisibleAnywhere)
-	FInstancedStruct Shape;
+	FConstSharedStruct Shape;
 
 	UPROPERTY(VisibleAnywhere)
 	FJPRPhysicsBodyParameters Params;
@@ -59,8 +63,8 @@ struct FRecallPhysicsSnapshot
 	uint32 SerialNumberGenerator{ INVALID_PHYSICS_BODY_SERIAL_NUMBER };
 
 	UPROPERTY(VisibleAnywhere)
-	TMap<FRecallPhysicsBodyHandle, FJPRPhysicsBodySnapshot> Bodies;
-	
+	TArray<FJPRPhysicsBodySnapshot> Bodies;
+
 	UPROPERTY(VisibleAnywhere)
 	TSet<FRecallPhysicsConstrainHandle> Constrains;
 };

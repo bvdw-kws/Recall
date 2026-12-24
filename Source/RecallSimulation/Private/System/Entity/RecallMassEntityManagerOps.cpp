@@ -245,11 +245,19 @@ uint32 FRecallMassEntityManagerOps::AddConstSharedFragment(FConstStructView Frag
 void FRecallMassEntityManagerOps::SaveSharedFragments(TMap<uint32, FInstancedStruct>& OutFragments) const
 {
 	const TMap<uint32, FSharedStruct> SharedFragments = EntityManager->GetSharedFragmentValuesMap();
-	OutFragments.Empty(SharedFragments.Num());
+
+	// The snapshot can hold the data of an older frame: keep its instances to reuse their memory
+	for (auto It = OutFragments.CreateIterator(); It; ++It)
+	{
+		if (!SharedFragments.Contains(It.Key()))
+		{
+			It.RemoveCurrent();
+		}
+	}
 
 	for (const TPair<uint32, FSharedStruct>& SharedFragment : SharedFragments)
 	{
-		FInstancedStruct& Instance = OutFragments.Add(SharedFragment.Key);
+		FInstancedStruct& Instance = OutFragments.FindOrAdd(SharedFragment.Key);
 		Instance.InitializeAs(SharedFragment.Value.GetScriptStruct(), SharedFragment.Value.GetMemory());
 	}
 }

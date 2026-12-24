@@ -100,17 +100,16 @@ void FRecallStateTreeInstanceDataArraySnapshot::Restore(UObject& InOwner, FRecal
 {
 	Item.Generation = Generation;
 
-	TArray<FInstancedStruct> DestStructs;
-	DestStructs.SetNum(Structs.Num());
-
-	for (int32 StructIndex = 0; StructIndex < Structs.Num(); StructIndex++)
+	// Init copies the structs
+	TArray<FConstStructView> StructViews;
+	StructViews.Reserve(Structs.Num());
+	for (const FInstancedStruct& Struct : Structs)
 	{
-		const FInstancedStruct& Struct = Structs[StructIndex];
-		DestStructs[StructIndex].InitializeAs(Struct.GetScriptStruct(), Struct.GetMemory());
+		StructViews.Add(FConstStructView(Struct));
 	}
 
 	Item.InstanceData = FStateTreeInstanceData();
-	Item.InstanceData.Init(InOwner, DestStructs);
+	Item.InstanceData.Init(InOwner, StructViews);
 	Item.InstanceData.GetMutableStorage().GetMutableExecutionState() = ExecutionState;
 
 	Item.InstanceData.GetMutableStorage().SetUniqueIdGenerator(UniqueIdGenerator);
@@ -220,7 +219,9 @@ void FRecallStateTreeInstanceDataArraySnapshot::Save(const FRecallStateTreeInsta
 
 	const FConstStructView GlobalParametersView = Item.InstanceData.GetStorage().GetGlobalParameters();
 
+	// The wrapper gives access to the value of the property bag
 	FRecallInstancedPropertyBagWrapper InstancedPropertyBag;
+	static_cast<FInstancedPropertyBag&>(InstancedPropertyBag) = MoveTemp(GlobalParameters);
 	InstancedPropertyBag.GetMutableValue().InitializeAs(GlobalParametersView.GetScriptStruct(), GlobalParametersView.GetMemory());
 	GlobalParameters = MoveTemp(static_cast<FInstancedPropertyBag&>(InstancedPropertyBag));
 
@@ -231,6 +232,18 @@ void FRecallStateTreeInstanceDataArraySnapshot::Save(const FRecallStateTreeInsta
 		const FConstStructView Src = RuntimeData.GetStruct(i);
 		ExecutionRuntimeStructs[i].InitializeAs(Src.GetScriptStruct(), Src.GetMemory());
 	}
+}
+
+void FRecallStateTreeInstanceDataArraySnapshot::RestoreUnused(FRecallStateTreeInstanceDataItem& Item) const
+{
+	Item = FRecallStateTreeInstanceDataItem();
+	Item.Generation = Generation;
+}
+
+void FRecallStateTreeInstanceDataArraySnapshot::SaveUnused(const FRecallStateTreeInstanceDataItem& Item)
+{
+	*this = FRecallStateTreeInstanceDataArraySnapshot();
+	Generation = Item.Generation;
 }
 
 //----------------------------------------------------------------------//
@@ -247,7 +260,7 @@ void FRecallStateTreeInstanceDataSnapshot::GetInstanceDataArray(UObject& InOwner
 	// collecting, so block GC until the restore is complete.
 	FGCScopeGuard GCScopeGuard;
 	
-	InstanceDataArray.SetNumUninitialized(ItemSnapshots.Num());
+	InstanceDataArray.SetNum(ItemSnapshots.Num(), EAllowShrinking::No);
 
 	const int32 ThreadCount = (InstanceDataArray.Num() / RecallStateTreeInstancePerThread) + 1;
 	const TBitArray<> FreeInstances = MakeFreeInstanceFlags(InstanceDataFreelist, InstanceDataArray.Num());
@@ -267,7 +280,7 @@ void FRecallStateTreeInstanceDataSnapshot::GetInstanceDataArray(UObject& InOwner
 				}
 				else
 				{
-					InstanceDataArray[Index] = FRecallStateTreeInstanceDataItem();
+					ItemSnapshots[Index].RestoreUnused(InstanceDataArray[Index]);
 				}
 			}
 		}
@@ -278,7 +291,8 @@ void FRecallStateTreeInstanceDataSnapshot::SetInstanceDataArray(const TArray<FRe
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR(TEXT("FRecallStateTreeInstanceDataSnapshot::SetInstanceDataArray"));
 	
-	ItemSnapshots.SetNumUninitialized(InstanceDataArray.Num());
+	// Keep the items of the previous snapshot to reuse their memory
+	ItemSnapshots.SetNum(InstanceDataArray.Num(), EAllowShrinking::No);
 
 	const int32 ThreadCount = (InstanceDataArray.Num() / RecallStateTreeInstancePerThread) + 1;
 	const TBitArray<> FreeInstances = MakeFreeInstanceFlags(InstanceDataFreelist, InstanceDataArray.Num());
@@ -289,16 +303,16 @@ void FRecallStateTreeInstanceDataSnapshot::SetInstanceDataArray(const TArray<FRe
 
 			const int32 StartIndex = RecallStateTreeInstancePerThread * ThreadIndex;
 			const int32 EndIndex = FMath::Min(StartIndex + RecallStateTreeInstancePerThread, InstanceDataArray.Num());
-			const int32 InstanceCount = EndIndex - StartIndex;
-		
-			void* Address = (void*)((uint8*)ItemSnapshots.GetAllocatorInstance().GetAllocation() + StartIndex * sizeof(FRecallStateTreeInstanceDataArraySnapshot));
-			DefaultConstructItems<FRecallStateTreeInstanceDataArraySnapshot>(Address, InstanceCount);
 
 			for (int32 Index = StartIndex; Index < EndIndex; Index++)
 			{
 				if (!FreeInstances[Index])
 				{
 					ItemSnapshots[Index].Save(InstanceDataArray[Index]);
+				}
+				else
+				{
+					ItemSnapshots[Index].SaveUnused(InstanceDataArray[Index]);
 				}
 			}
 		}

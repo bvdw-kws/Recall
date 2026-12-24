@@ -45,9 +45,9 @@ void FRecallPhysicsSnapshotOps::SetBodyMotionType(const uint32 BodyID, const EJP
 	Subsystem.SetBodyMotionType(BodyID, MotionType, ActivationMode);
 }
 
-TArray<uint8> FRecallPhysicsSnapshotOps::SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies)
+void FRecallPhysicsSnapshotOps::SaveState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies, TArray<uint8>& OutStateData)
 {
-	return Subsystem.SavePhysicsState(Bodies);
+	Subsystem.SavePhysicsState(Bodies, OutStateData);
 }
 
 bool FRecallPhysicsSnapshotOps::RestoreState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies)

@@ -21,7 +21,11 @@ void URecallStateTreeSubsystem::Save(const FRecallSnapshotContext& Context, FIns
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR(TEXT("URecallStateTreeSubsystem::Save"));
 	QUICK_SCOPE_CYCLE_COUNTER(Recall_StateTree_Save);
 
-	OutSnapshot.InitializeAs<FRecallStateTreeInstanceDataSnapshot>();
+	// The rollback frames are reused: clearing the data of the older frame is slower than overwriting it
+	if (OutSnapshot.GetScriptStruct() != FRecallStateTreeInstanceDataSnapshot::StaticStruct())
+	{
+		OutSnapshot.InitializeAs<FRecallStateTreeInstanceDataSnapshot>();
+	}
 
 	FRecallStateTreeInstanceDataSnapshot& Snapshot = OutSnapshot.GetMutable<FRecallStateTreeInstanceDataSnapshot>();
 	Snapshot.InstanceDataFreelist = InstanceDataFreelist;
@@ -59,7 +63,9 @@ FRecallStateTreeInstanceHandle URecallStateTreeSubsystem::AllocateInstanceData()
 		}
 
 		FRecallStateTreeInstanceDataItem& Item = InstanceDataArray[Index];
-		Item.InstanceData.Reset();
+		// A new instance and not only a reset, which keeps the last unique ID and the broadcasted delegates.
+		// The clients that did a rollback don't have them anymore.
+		Item.InstanceData = FStateTreeInstanceData();
 
 		NewHandle = FRecallStateTreeInstanceHandle::Make(Index, Item.Generation);
 	}
