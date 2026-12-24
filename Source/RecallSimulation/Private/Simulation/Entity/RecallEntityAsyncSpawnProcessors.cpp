@@ -8,6 +8,7 @@
 #include "RecallEntityAsyncSpawnProcessors.h"
 
 #include "MassExecutionContext.h"
+#include "Simulation/Entity/RecallEntityProcessorGroupTypes.h"
 #include "Simulation/Player/RecallPlayerProcessorGroupTypes.h"
 #include "System/Entity/RecallEntityAsyncSpawnSubsystem.h"
 
@@ -19,6 +20,7 @@ URecallEntityAsyncSpawnProcessor::URecallEntityAsyncSpawnProcessor()
 {
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::All);
 	ProcessingPhase = EMassProcessingPhase::PrePhysics;
+	ExecutionOrder.ExecuteInGroup = Recall::Entity::ProcessorGroupNames::AsyncSpawn;
 	ExecutionOrder.ExecuteBefore.Add(Recall::Player::ProcessorGroupNames::Input);
 }
 

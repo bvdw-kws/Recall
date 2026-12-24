@@ -220,7 +220,12 @@ bool URecallInputQueueSubsystem::GetFrameInput(uint32 Frame, const FString& Play
 		if (const FRecallInputQueuePlayerEntry* PlayerEntry = GetInputQueue().FindPlayerEntry(PlayerId))
 		{
 			const FRecallInputQueueArray& Queue = PlayerEntry->Queue;
-			if (bAllowNone ? Queue.FindInput(Frame, OutInput) : Queue.FindInputOrPrevious(Frame, OutInput))
+
+			const bool bFoundInput = bAllowNone
+				? Queue.FindInput(Frame, OutInput)
+				: Queue.FindInputOrPrevious(Frame, OutInput);
+
+			if (bFoundInput)
 			{
 				return true;
 			}

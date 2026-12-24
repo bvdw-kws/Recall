@@ -13,7 +13,7 @@
 #include "MassExecutionContext.h"
 #include "MassEntityView.h"
 #include "Simulation/Controller/RecallControllerFragments.h"
-#include "Simulation/Entity/RecallEntityAsyncSpawnProcessors.h"
+#include "Simulation/Entity/RecallEntityProcessorGroupTypes.h"
 #include "Simulation/GameplayTag/RecallGameplayTagFragments.h"
 #include "Simulation/Player/RecallPlayerProcessorGroupTypes.h"
 #include "Simulation/Player/Camera/RecallPlayerCameraFragments.h"
@@ -251,7 +251,7 @@ URecallControllerSpawnProcessor::URecallControllerSpawnProcessor()
 {
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::All);
 	// Both create entities from a deferred command: keep the order of the entities predictable.
-	ExecutionOrder.ExecuteAfter.Add(URecallEntityAsyncSpawnProcessor::StaticClass()->GetFName());
+	ExecutionOrder.ExecuteAfter.Add(Recall::Entity::ProcessorGroupNames::AsyncSpawn);
 	ExecutionOrder.ExecuteBefore.Add(Recall::Player::ProcessorGroupNames::Input);
 }
 
