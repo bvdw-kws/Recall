@@ -66,6 +66,11 @@ void ARecallHUD_InGame::EndPlaying()
 
 void ARecallHUD_InGame::OnPlayerDefeat(const FString& Reason)
 {
+	if (DefeatWidgetClass.IsNull())
+	{
+		return;
+	}
+
 	if (UPrimaryGameLayout* RootLayout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayerController()))
 	{
 		RootLayout->PushWidgetToLayerStackAsync<UCommonActivatableWidget>(

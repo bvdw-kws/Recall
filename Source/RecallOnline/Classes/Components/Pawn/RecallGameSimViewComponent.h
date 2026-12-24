@@ -24,6 +24,9 @@ class RECALLONLINE_API URecallGameSimViewComponent :
 public:
 	void SetGameSimViewTargetControllerID(const FString& ControllerID);
 
+	/** Controller ID of this pawn in the game simulation, empty for a spectator. */
+	FString GetGameSimControllerID() const;
+
 	const TArray<FString>& GetGameSimControllerIDs() const { return GameSimControllerIDs; }
 	const FString& GetGameSimViewTargetControllerID() const { return GameSimViewTargetControllerID; }
 
@@ -68,6 +71,4 @@ private:
 	 */
 	UPROPERTY(Transient)
 	TArray<FString> GameSimControllerIDs;
-
-	FString GetGameSimControllerID() const;
 };

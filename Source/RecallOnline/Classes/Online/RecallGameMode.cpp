@@ -257,8 +257,15 @@ void ARecallGameMode::HandleMatchIsWaitingToStart()
 		{
 			URecallJoinGameComponent* JoinGameComponent = GetInGameStateChecked()->GetJoinGameComponentChecked();
 			JoinGameComponent->LeaveGame(*Controller);
-			
-			if (APlayerController* PlayerController = Cast<APlayerController>(Controller))
+
+			if (ARecallPlayerState_InGame* InGamePlayerState = Controller->GetPlayerState<ARecallPlayerState_InGame>())
+			{
+				InGamePlayerState->SetDefeatReason(FString());
+			}
+
+			// Not the lobby controllers that are still travelling: it would clear IsSpectator before it is copied to the
+			// new player state, and the players who chose to spectate would join the game.
+			if (ARecallPlayerControllerBase* PlayerController = Cast<ARecallPlayerControllerBase>(Controller))
 			{
 				PlayerController->ChangeState(NAME_Inactive);
 				PlayerController->ClientGotoState(NAME_Inactive);

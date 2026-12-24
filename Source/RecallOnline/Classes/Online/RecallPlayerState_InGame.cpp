@@ -216,6 +216,12 @@ void ARecallPlayerState_InGame::SetDefeatReason(const FString& Reason)
 
 void ARecallPlayerState_InGame::OnRep_DefeatReason()
 {
+	// Cleared for the next match
+	if (DefeatReason.IsEmpty())
+	{
+		return;
+	}
+
 	ARecallPlayerControllerBase* PC = Cast<ARecallPlayerControllerBase>(GetPlayerController());
 	if (IsValid(PC))
 	{

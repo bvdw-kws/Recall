@@ -236,7 +236,8 @@ bool URecallGameSimulationComponent::CanResumeSimulation() const
 		// A local player needs its pawn, it listens to the input phase and pushes the local inputs. Stepping the
 		// simulation without it would confirm frames that miss the local player's inputs.
 		// The joined flag is not used, it replicates separately and can arrive after the simulation launch.
-		if (!InGamePlState->IsABot())
+		// A player who chose to spectate has no pawn and no inputs to push.
+		if (!InGamePlState->IsABot() && !InGamePlState->IsSpectator())
 		{
 			const APawn* Pawn = InGamePlState->GetPawn();
 			bool bPawnReady = IsValid(Pawn) && Pawn->HasActorBegunPlay();
